@@ -1,6 +1,7 @@
 /// Crimson — a GPU-accelerated, zero-GC terminal written in Blood (Anomaly's systems language).
 ///
-/// Rendering is platform-native: Vulkan on Linux, Metal on macOS, D3D12 on Windows (native/).
+/// Rendering is a pure-Blood host layer (host.blood/host_vk.blood) over SDL2, FreeType and Vulkan on
+/// Linux; the Metal/D3D12 backends are pending Blood ports.
 /// No WebGPU, no wgpu-native. Emulation is pkg/vt (pure-Blood VT500/xterm); PTY is pkg/pty.
 /// The default theme is crimson ink on pure black.
 namespace crimson
@@ -19,7 +20,7 @@ priv const CR_FRAME_MIN_NS: u64 = 6_000_000u64
 priv const CR_BLINK_NS: u64 = 530_000_000u64
 priv const CR_MAX_WAIT_MS: u64 = 1000u64
 
-// Cell flags (must match native/cr_host.c).
+// Cell flags consumed by host.blood when building vertices.
 priv const CR_F_BOLD: u32 = 1u32
 priv const CR_F_ITALIC: u32 = 2u32
 priv const CR_F_UNDERLINE: u32 = 4u32
@@ -31,7 +32,7 @@ priv const CR_F_CURSOR_BAR: u32 = 128u32
 priv const CR_F_CURSOR_UNDERLINE: u32 = 256u32
 priv const CR_F_UNDERLINE2: u32 = 512u32
 
-// Event kinds (must match native/cr_host.c).
+// Event kinds emitted by host.blood's SDL event conversion.
 priv const CR_EV_QUIT: u32 = 1u32
 priv const CR_EV_RESIZE: u32 = 2u32
 priv const CR_EV_KEYDOWN: u32 = 3u32
@@ -43,21 +44,6 @@ priv const CR_EV_MOUSEUP: u32 = 8u32
 priv const CR_EV_WHEEL: u32 = 9u32
 priv const CR_EV_FOCUS: u32 = 10u32
 
-// Native host ABI (native/cr_host.c + native/cr_gpu_{vulkan,metal,d3d12}).
-extern service CrNative {
-    fn init(font_px: u32, mut metrics: [u32]) -> u64 = "cr_init";
-    fn open(title: [u8], w: u32, h: u32, hidden: u64) -> u64 = "cr_open";
-    fn open_capture(w: u32, h: u32) -> u64 = "cr_open_capture";
-    fn render(cells: [u32], cols: u64, rows: u64, cell_w: u32, cell_h: u32, pad_x: u32, pad_y: u32, bg: u32, cursor: u32) -> u64 = "cr_render";
-    fn save_png(path: [u8]) -> u64 = "cr_save_png";
-    fn wait_events(mut out: [u32], timeout_ms: u32) -> u64 = "cr_wait_events";
-    fn set_title(title: [u8]) = "cr_set_title";
-    fn set_fullscreen(on: u64) = "cr_set_fullscreen";
-    fn clipboard_get(mut out: [u8]) -> u64 = "cr_clipboard_get";
-    fn clipboard_set(text: [u8]) = "cr_clipboard_set";
-    fn gpu_info(mut out: [u8]) -> u64 = "cr_gpu_info";
-    fn close() = "cr_close";
-}
 
 // ---------------------------------------------------------------------------
 // CLI
@@ -74,7 +60,7 @@ priv struct CrArgs {
 }
 
 pub fn cr_usage() -> str {
-    "usage: crimson [options]\n\nA GPU-accelerated terminal written in Blood. Native Vulkan on Linux, Metal on macOS, D3D12 on Windows. Crimson text on black by default.\n\nOptions:\n  --cmd <command>    run a command instead of the default shell\n  --dir <path>       start in this working directory\n  --demo             print the Crimson showcase before the shell\n  --screenshot <png> render the showcase headlessly to a 2x PNG and exit\n  -V, --version      print version and exit\n  -h, --help         print this help and exit\n"
+    "usage: crimson [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux). Crimson text on black by default.\n\nOptions:\n  --cmd <command>    run a command instead of the default shell\n  --dir <path>       start in this working directory\n  --demo             print the Crimson showcase before the shell\n  --screenshot <png> render the showcase headlessly to a 2x PNG and exit\n  -V, --version      print version and exit\n  -h, --help         print this help and exit\n"
 }
 
 pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
@@ -178,7 +164,7 @@ pub fn cr_demo_text() -> str {
     out.push("  ╚██████╗██║  ██║██║██║ ╚═╝ ██║███████║╚██████╔╝██║ ╚████║\r\n")
     out.push("   ╚═════╝╚═╝  ╚═╝╚═╝╚═╝     ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═══╝\r\n")
     out.push("  Blood Terminal · GPU-rendered · zero GC · written in Anomaly's Blood\r\n")
-    out.push("  native Vulkan on Linux · Metal on macOS · D3D12 on Windows — no WebGPU, no wgpu-native\r\n\r\n")
+    out.push("  pure-Blood host · Vulkan on Linux — no WebGPU, no wgpu-native\r\n\r\n")
     out.push("\x1b[1mTheme\x1b[0m  Crimson ink ")
     out.push("\x1b[38;2;240;45;74m#F02D4A\x1b[0m on ")
     out.push("\x1b[48;2;0;0;0;38;2;220;20;60m black #000000 \x1b[0m")
@@ -221,10 +207,10 @@ pub fn cr_demo_text() -> str {
     out.push("  \x1b[38;2;110;140;180m●\x1b[0m \x1b[38;2;122;150;112m●\x1b[0m \x1b[38;2;218;165;75m●\x1b[0m \x1b[38;2;178;108;148m●\x1b[0m  Box drawing:  ╭──────────╮  ╭──────────╮\r\n")
     out.push("  \x1b[38;2;95;160;165m●\x1b[0m \x1b[38;2;255;72;98m●\x1b[0m  Static:       │ ▁▂▃▄▅▆▇█ │  ╰──────────╯\r\n\r\n")
     out.push("  \x1b[38;2;220;20;60mcrimson\x1b[0m \x1b[2m~/Projects/crimson\x1b[0m \x1b[38;2;220;20;60m❯\x1b[0m blood test\r\n")
-    out.push("  \x1b[2mok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
-    out.push("  \x1b[38;2;220;20;60mfn\x1b[0m \x1b[38;2;255;112;134mmain\x1b[0m() -> u8 needs { CrNative } {\r\n")
+    out.push("  \x1b[2mok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
+    out.push("  \x1b[38;2;220;20;60mfn\x1b[0m \x1b[38;2;255;112;134mmain\x1b[0m() -> u8 needs { Sdl, Ft, Vk } {\r\n")
     out.push("      let cells = cr_build_cells(term, theme)\r\n")
-    out.push("      CrNative.render(cells, cols, rows)   \x1b[2m// Vulkan · Metal · D3D12\x1b[0m\r\n")
+    out.push("      host.render(cells, cols, rows)   \x1b[2m// pure-Blood Vulkan host\x1b[0m\r\n")
     out.push("  }\r\n")
     out
 }
@@ -497,10 +483,11 @@ priv fn cr_pty_fd(p: pty.Pty) -> i32 {
 }
 
 priv fn cr_pty_resize(p: pty.Pty, rows: u64, cols: u64) needs { pty.PtySys } {
-    try {
+    let _ = try {
         p.resize(pty.WinSize.new(rows.to_u16(), cols.to_u16()))?
+        true
     } catch {
-        std.sys.IoError { .. } => {}
+        std.sys.IoError { .. } => false
     }
 }
 
@@ -579,7 +566,7 @@ priv fn cr_touch(mut app: CrApp, now_ns: u64) {
     let _ = now_ns
 }
 
-priv fn cr_copy_selection(mut app: CrApp) needs { CrNative } {
+priv fn cr_copy_selection(host: NativeHost, mut app: CrApp) needs { std.Unsafe, Crt, Sdl } {
     if !app.sel.active { return }
     if app.sel.anchor_row == app.sel.focus_row && app.sel.anchor_col == app.sel.focus_col {
         return
@@ -593,14 +580,14 @@ priv fn cr_copy_selection(mut app: CrApp) needs { CrNative } {
     let text: str = app.term.selected_text()
     app.term.clear_selection()
     if text.len() > 0u64 {
-        CrNative.clipboard_set(std.bytes.of_str(text))
+        host.clipboard_set(std.bytes.of_str(text))
     }
 }
 
-priv fn cr_paste_clipboard(mut app: CrApp, mut p: pty.Pty, fd: i32, now_ns: u64) needs { CrNative, pty.PtySys, std.os.Libc } {
+priv fn cr_paste_clipboard(host: NativeHost, mut app: CrApp, mut p: pty.Pty, fd: i32, now_ns: u64) needs { std.Unsafe, Crt, Sdl, pty.PtySys, std.os.Libc } {
     let raw: buf<u8> = std.buf.filled<u8>(65_536u64, 0u8)
     let dst: [u8] = std.buf.slice_mut<u8>(mut raw, 0u64, 65_536u64)
-    let len: u64 = CrNative.clipboard_get(mut dst)
+    let len: u64 = host.clipboard_get(mut dst)
     if len == 0u64 { return }
     if app.term.viewport_offset() > 0u64 {
         app.term.scroll(vt.ScrollTarget.Bottom)
@@ -640,6 +627,7 @@ priv fn cr_cell_at(app: CrApp, x: u32, y: u32) -> (u64, u64) {
 }
 
 priv fn cr_handle_key(
+    host: NativeHost,
     mut app: CrApp,
     mut p: pty.Pty,
     fd: i32,
@@ -648,7 +636,7 @@ priv fn cr_handle_key(
     mods_bits: u32,
     repeat: bool,
     now_ns: u64,
-) needs { pty.PtySys, std.os.Libc, CrNative } {
+) needs { std.Unsafe, Crt, Sdl, pty.PtySys, std.os.Libc } {
     let ctrl: bool = (mods_bits & 2u32) != 0u32
     let alt: bool = (mods_bits & 4u32) != 0u32
     let shift: bool = (mods_bits & 1u32) != 0u32
@@ -656,12 +644,12 @@ priv fn cr_handle_key(
     let lower: u32 = if cp >= 65u32 && cp <= 90u32 { cp + 32u32 } else { cp }
     if ctrl && shift && code == 0u32 {
         if lower == 99u32 {
-            cr_copy_selection(mut app)
+            cr_copy_selection(host, mut app)
             cr_touch(mut app, now_ns)
             return ()
         }
         if lower == 118u32 {
-            cr_paste_clipboard(mut app, mut p, fd, now_ns)
+            cr_paste_clipboard(host, mut app, mut p, fd, now_ns)
             return ()
         }
     }
@@ -680,7 +668,7 @@ priv fn cr_handle_key(
     if superk { return () }
     if code == 25u32 && !ctrl && !alt && !shift {
         app.fullscreen = !app.fullscreen
-        CrNative.set_fullscreen(if app.fullscreen { 1u64 } else { 0u64 })
+        host.set_fullscreen(if app.fullscreen { 1u64 } else { 0u64 })
         return ()
     }
     let named: bool = code != 0u32
@@ -822,12 +810,12 @@ priv fn cr_drain_replies(mut term: vt.Terminal, mut p: pty.Pty, fd: i32) needs {
     }
 }
 
-priv fn cr_sync_title(mut app: CrApp) needs { CrNative } {
+priv fn cr_sync_title(host: NativeHost, mut app: CrApp) needs { std.Unsafe, Crt, Sdl } {
     let raw: str = app.term.title()
     if raw.len() == 0u64 { return }
     let clean: str = cr_sanitize_title(raw)
     if clean.len() > 0u64 && clean != app.last_title {
-        CrNative.set_title(clean)
+        host.set_title(clean)
         app.last_title = clean
     }
 }
@@ -836,18 +824,19 @@ priv fn cr_sync_title(mut app: CrApp) needs { CrNative } {
 // Capture (headless 2x PNG)
 // ---------------------------------------------------------------------------
 
-priv fn cr_capture_init(font_px: u32, mut metrics: [u32]) -> bool needs { CrNative } {
-    CrNative.init(font_px, mut metrics) != 0u64
+priv fn cr_capture_init(mut host: NativeHost, font_px: u32, mut metrics: [u32]) -> bool needs { std.Unsafe, Crt, Ft } {
+    host.init(font_px, mut metrics) != 0u64
 }
 
 priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
-    needs { CrNative, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process }
+    needs { std.Unsafe, Crt, Sdl, Ft, Vk, std.sys.Fs, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio }
 {
+    let host: NativeHost = NativeHost.new()
     let theme: CrTheme = crimson_theme()
     let metrics: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
     let mlen: u64 = 3u64
     let mv: [u32] = std.buf.slice_mut<u32>(mut metrics, 0u64, mlen)
-    if !cr_capture_init(CR_FONT_PX * 2u32, mut mv) {
+    if !cr_capture_init(mut host, CR_FONT_PX * 2u32, mut mv) {
         cr_write_err("crimson: failed to initialize native GPU capture\n")
         return 1u8
     }
@@ -859,7 +848,7 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
     let rows: u64 = 44u64
     let w: u32 = cols.to_u32() * cw + pad * 2u32
     let h: u32 = rows.to_u32() * ch + pad * 2u32
-    if CrNative.open_capture(w, h) == 0u64 {
+    if host.open_capture(w, h) == 0u64 {
         cr_write_err("crimson: failed to open native GPU capture target\n")
         return 1u8
     }
@@ -869,7 +858,7 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
         let opened: Option<pty.Pty> = cr_spawn(args, rows, cols)
         let .Some(p) = move opened else {
             cr_write_err("crimson: failed to start command\n")
-            let _ = CrNative.close()
+            let _ = host.close()
             return 1u8
         }
         let fd: i32 = cr_pty_fd(p)
@@ -931,9 +920,9 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
     }
     let cv: [u32] = std.buf.slice_mut<u32>(mut cellz, 0u64, cols * rows * 4u64)
     cr_build_cells(app, mut cv)
-    let ok_render: u64 = CrNative.render(std.buf.slice<u32>(cellz, 0u64, cols * rows * 4u64), cols, rows, cw, ch, pad, pad, bg_packed, cursor_packed)
-    let ok_save: u64 = if ok_render != 0u64 { CrNative.save_png(std.bytes.of_str(path)) } else { 0u64 }
-    let _ = CrNative.close()
+    let ok_render: u64 = host.render(std.buf.slice<u32>(cellz, 0u64, cols * rows * 4u64), cols, rows, cw, ch, pad, pad, bg_packed, cursor_packed)
+    let ok_save: u64 = if ok_render != 0u64 { host.save_png(std.bytes.of_str(path)) } else { 0u64 }
+    let _ = host.close()
     if ok_save != 0u64 { 0u8 } else { 1u8 }
 }
 
@@ -943,10 +932,11 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
 
 priv fn cr_run_interactive(args: CrArgs) -> u8
     needs {
-        CrNative, CrWakeSys, pty.PtySys, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Clock,
-        std.sys.Process, std.sys.Stdio,
+        std.Unsafe, Crt, Sdl, Ft, Vk, HostWake, pty.PtySys, std.tasks.Tasks, std.os.Libc,
+        std.sys.Env, std.sys.Clock, std.sys.Stdio,
     }
 {
+    let host: NativeHost = NativeHost.new()
     let t_boot: u64 = std.sys.Clock.now()
     let trace_on: bool = std.sys.Env.var("CRIMSON_TRACE") is .Some(_)
     let fs_test_ms: u64 = match std.sys.Env.var("CRIMSON_TEST_FULLSCREEN_MS") {
@@ -956,7 +946,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     let theme: CrTheme = crimson_theme()
     let mbuf: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
     let mv: [u32] = std.buf.slice_mut<u32>(mut mbuf, 0u64, 3u64)
-    if CrNative.init(CR_FONT_PX, mut mv) == 0u64 {
+    if host.init(CR_FONT_PX, mut mv) == 0u64 {
         cr_write_err("crimson: failed to initialize fonts\n")
         return 1u8
     }
@@ -967,14 +957,14 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     let rows: u64 = CR_DEFAULT_ROWS
     let win_w: u32 = cols.to_u32() * cw + CR_PAD_X * 2u32
     let win_h: u32 = rows.to_u32() * ch + CR_PAD_Y * 2u32
-    if CrNative.open(std.bytes.of_str(CR_DEFAULT_TITLE), win_w, win_h, 0u64) == 0u64 {
+    if host.open(std.bytes.of_str(CR_DEFAULT_TITLE), win_w, win_h, 0u64) == 0u64 {
         cr_write_err("crimson: failed to open native GPU window\n")
         return 1u8
     }
     if trace_on {
         let name_buf: buf<u8> = std.buf.filled<u8>(32u64, 0u8)
         let nv: [u8] = std.buf.slice_mut<u8>(mut name_buf, 0u64, 32u64)
-        let nlen: u64 = CrNative.gpu_info(mut nv)
+        let nlen: u64 = host.gpu_info(mut nv)
         let gpu: str = try {
             std.text.from_utf8_slice(std.buf.slice<u8>(name_buf, 0u64, nlen))?
         } catch {
@@ -987,7 +977,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     let opened: Option<pty.Pty> = cr_spawn(args, rows, cols)
     let .Some(pt) = move opened else {
         cr_write_err("crimson: failed to start shell\n")
-        let _ = CrNative.close()
+        let _ = host.close()
         return 1u8
     }
     let pty_fd: i32 = cr_pty_fd(pt)
@@ -1055,15 +1045,15 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                 if fs_stage == 0u32 && el >= fs_test_ms {
                     fs_stage = 1u32
                     if trace_on { cr_trace("test: fullscreen on") }
-                    CrNative.set_fullscreen(1u64)
+                    host.set_fullscreen(1u64)
                 } else if fs_stage == 1u32 && el >= fs_test_ms * 2u64 {
                     fs_stage = 2u32
                     if trace_on { cr_trace("test: fullscreen off") }
-                    CrNative.set_fullscreen(0u64)
+                    host.set_fullscreen(0u64)
                 } else if fs_stage == 2u32 && el >= fs_test_ms * 3u64 {
                     fs_stage = 3u32
                     if trace_on { cr_trace("test: fullscreen on (2)") }
-                    CrNative.set_fullscreen(1u64)
+                    host.set_fullscreen(1u64)
                 }
             }
 
@@ -1104,7 +1094,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
             }
             if got_data {
                 cr_drain_replies(mut app.term, mut pt, pty_fd)
-                cr_sync_title(mut app)
+                cr_sync_title(host, mut app)
                 cursor_on = true
                 next_blink_ns = now + CR_BLINK_NS
                 app.dirty = true
@@ -1142,7 +1132,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                 let cv: [u32] = cells.items.slice_mut(0u64, app.cols * app.rows * 4u64)
                 cr_build_cells(app, mut cv)
                 let t0: u64 = std.sys.Clock.now()
-                let ok: u64 = CrNative.render(
+                let ok: u64 = host.render(
                     cells.view_of(), app.cols, app.rows,
                     app.cell_w, app.cell_h, app.pad_x, app.pad_y, app.theme.bg.pack(), app.theme.cursor.pack(),
                 )
@@ -1176,7 +1166,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                 if blink_rem == 0u64 { 0u64 } else if blink_rem > CR_MAX_WAIT_MS { CR_MAX_WAIT_MS } else { blink_rem }
             }
             let evs: [u32] = std.buf.slice_mut<u32>(mut ev_words, 0u64, CR_EVENT_SLOTS * CR_EVENT_WORDS)
-            let count: u64 = CrNative.wait_events(mut evs, wait_ms.to_u32())
+            let count: u64 = host.wait_events(mut evs, wait_ms.to_u32())
 
             // 5. Route host events.
             let ei: u64 = 0u64
@@ -1217,7 +1207,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                         input_dirty = true
                     }
                 } else if ek == CR_EV_KEYDOWN {
-                    cr_handle_key(mut app, mut pt, pty_fd, ea, eb, ec, ed != 0u32, ev_now)
+                    cr_handle_key(host, mut app, mut pt, pty_fd, ea, eb, ec, ed != 0u32, ev_now)
                     input_dirty = true
                 } else if ek == CR_EV_TEXT {
                     let text: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
@@ -1271,7 +1261,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     std.sync.Channel.release<Vec<u8>>(move ch_out)
     std.sync.Shared.release_atomic<u32>(move stop)
     std.sync.Shared.release_atomic<u32>(move wake_pending)
-    let _ = CrNative.close()
+    let _ = host.close()
     0u8
 }
 
@@ -1281,8 +1271,8 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 
 priv fn cr_run(args: CrArgs) -> u8
     needs {
-        CrNative, CrWakeSys, pty.PtySys, std.tasks.Tasks, std.os.Libc, std.sys.Env,
-        std.sys.Clock, std.sys.Process, std.sys.Stdio,
+        std.Unsafe, Crt, Sdl, Ft, Vk, std.sys.Fs, HostWake, pty.PtySys, std.tasks.Tasks,
+        std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio,
     }
 {
     if args.error is .Some(msg) {
@@ -1309,11 +1299,16 @@ pub fn main() -> u8 {
         std.sys.SystemEnv,
         std.sys.SystemStdio,
         std.sys.SystemProcess,
+        std.sys.SystemFs,
         std.sys.Clock.Live,
         std.os.Libc,
         pty.PtySys,
-        CrNative,
-        CrWakeSys,
+        Crt,
+        Sdl,
+        Ft,
+        Vk,
+        HostWake = HostWakeLive,
+        std.Unsafe,
         std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         std.sys.Process.ignore_sigpipe()

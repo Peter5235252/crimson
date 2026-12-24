@@ -1,0 +1,33 @@
+namespace crimson
+
+test "PNG CRC32 matches the standard check vector and IEND chunk" {
+    let s: Vec<u8> = std.bytes.of_str("123456789")
+    assert png_crc32_update(0u32, s.view_of()) == 0xCBF43926u32
+    let iend: Vec<u8> = [73u8, 69u8, 78u8, 68u8]
+    assert png_crc32_update(0u32, iend.view_of()) == 0xAE426082u32
+}
+
+test "key mapping covers named keys, function keys and printable codepoints" {
+    let cp: u32 = 0u32
+    assert key_code_of(SDLK_RETURN, mut cp) == 1u32
+    assert key_code_of(SDLK_KP_ENTER, mut cp) == 1u32
+    assert key_code_of(SDLK_TAB, mut cp) == 2u32
+    assert key_code_of(SDLK_BACKSPACE, mut cp) == 3u32
+    assert key_code_of(SDLK_ESCAPE, mut cp) == 4u32
+    assert key_code_of(SDLK_LEFT, mut cp) == 7u32
+    assert key_code_of(SDLK_F1, mut cp) == 15u32
+    assert key_code_of(SDLK_F12, mut cp) == 26u32
+    let cp2: u32 = 0u32
+    assert key_code_of(77i32, mut cp2) == 0u32
+    assert cp2 == 77u32
+    let cp3: u32 = 0u32
+    assert key_code_of(1i32, mut cp3) == 0xFFFFFFFFu32
+}
+
+test "modifier bits map SDL modifiers to Crimson event bits" {
+    assert host_mod_bits(0x0003u16) == 1u32
+    assert host_mod_bits(0x00C0u16) == 2u32
+    assert host_mod_bits(0x0300u16) == 4u32
+    assert host_mod_bits(0x0C00u16) == 8u32
+    assert host_mod_bits(0xFFFFu16) == 15u32
+}

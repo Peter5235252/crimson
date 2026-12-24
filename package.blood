@@ -6,28 +6,13 @@ Package {
         Dep { name: "vt", source: .Blood, caps: [.Env] }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
     ]
-    // Platform-native GPU rendering: Vulkan on Linux, Metal on macOS, D3D12 on Windows (see
-    // native/cr_gpu_*.c|m). No wgpu-native, no WebGPU, no JavaScript.
+    // The Linux host is pure Blood (host.blood + host_vk.blood) over the external SDL2,
+    // FreeType and Vulkan C libraries; shaders are embedded SPIR-V data in host_shaders.blood.
+    // macOS/Windows Metal/D3D12 backends still need their Blood ports (see README status).
     ffi: Ffi {
-        symbols: ["cr_*"]
+        symbols: ["SDL_*", "FT_*", "vk*", "calloc", "free", "memcpy", "memset", "strlen"]
         linux: Link {
-            c_sources: ["native/cr_host.c", "native/cr_gpu_vulkan.c"]
-            include_dirs: ["native", "native/third_party/vulkan/include"]
-            c_flags: ["-O2", "-Wall", "-Wextra", "-I/usr/include/freetype2", "-I/usr/include/SDL2"]
-            libs: ["SDL2", "vulkan", "freetype", "z", "m", "dl"]
-        }
-        macos: Link {
-            c_sources: ["native/cr_host.c", "native/cr_gpu_metal.m"]
-            include_dirs: ["native"]
-            c_flags: ["-O2", "-fobjc-arc", "-I/opt/homebrew/include/freetype2", "-I/opt/homebrew/include/SDL2", "-I/usr/local/include/freetype2", "-I/usr/local/include/SDL2"]
-            libs: ["SDL2", "freetype", "z", "m"]
-            frameworks: ["Metal", "QuartzCore", "Foundation"]
-        }
-        windows: Link {
-            c_sources: ["native/cr_host.c", "native/cr_gpu_d3d12.c"]
-            include_dirs: ["native"]
-            c_flags: ["-O2", "-DCR_NO_ZLIB"]
-            libs: ["SDL2", "freetype", "d3d12", "dxgi", "d3dcompiler", "dxguid", "user32", "gdi32", "ole32"]
+            libs: ["SDL2", "vulkan", "freetype", "m", "dl"]
         }
     }
 }

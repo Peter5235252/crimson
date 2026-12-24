@@ -1,0 +1,219 @@
+/// Host FFI: external C ABI declarations (SDL2, FreeType, libc) and raw-memory helpers for the
+/// pure-Blood host layer. Unsafe pointer work lives here, in host.blood and host_vk.blood; root
+/// `main` provides `std.Unsafe` together with `Crt`, `Sdl`, `Ft`, `Vk` and `HostWake`.
+namespace crimson
+
+// ---------------------------------------------------------------------------
+// libc
+// ---------------------------------------------------------------------------
+
+pub shareable extern service Crt {
+    fn calloc(n: u64, size: u64) -> Option<std.ffi.Ptr<u8>> = "calloc";
+    fn free(p: u64) = "free";
+    fn memcpy(dst: u64, src: u64, n: u64) -> u64 = "memcpy";
+    fn memset(dst: u64, c: i32, n: u64) -> u64 = "memset";
+    fn strlen(s: u64) -> u64 = "strlen";
+}
+
+/// Zeroed heap block, 8-byte aligned (0 on failure).
+pub fn raw_zero(n: u64) -> u64 needs { Crt, std.Unsafe } {
+    let want: u64 = if n == 0u64 { 1u64 } else { n }
+    match Crt.calloc(1u64, want) {
+        .Some(p) => p.raw(),
+        .None => 0u64,
+    }
+}
+
+pub fn raw_alloc(n: u64) -> u64 needs { Crt, std.Unsafe } {
+    let want: u64 = if n == 0u64 { 1u64 } else { n }
+    match Crt.calloc(1u64, want) {
+        .Some(p) => p.raw(),
+        .None => 0u64,
+    }
+}
+
+pub fn raw_free(addr: u64) needs { Crt, std.Unsafe } {
+    if addr != 0u64 {
+        Crt.free(addr)
+    }
+}
+
+pub fn raw_copy(dst: u64, src: u64, n: u64) needs { Crt, std.Unsafe } {
+    if n > 0u64 && dst != 0u64 && src != 0u64 {
+        let _ = Crt.memcpy(dst, src, n)
+    }
+}
+
+pub fn raw_u32(addr: u64) -> u32 needs { std.Unsafe } {
+    std.ffi.Ptr<u32>.from_raw(addr).read()
+}
+
+pub fn raw_i32(addr: u64) -> i32 needs { std.Unsafe } {
+    std.ffi.Ptr<i32>.from_raw(addr).read()
+}
+
+pub fn raw_u64(addr: u64) -> u64 needs { std.Unsafe } {
+    std.ffi.Ptr<u64>.from_raw(addr).read()
+}
+
+pub fn raw_i64(addr: u64) -> i64 needs { std.Unsafe } {
+    std.ffi.Ptr<i64>.from_raw(addr).read()
+}
+
+pub fn raw_u8(addr: u64) -> u8 needs { std.Unsafe } {
+    std.ffi.Ptr<u8>.from_raw(addr).read()
+}
+
+pub fn raw_u16(addr: u64) -> u16 needs { std.Unsafe } {
+    std.ffi.Ptr<u16>.from_raw(addr).read()
+}
+
+pub fn raw_f32(addr: u64) -> f32 needs { std.Unsafe } {
+    std.ffi.Ptr<f32>.from_raw(addr).read()
+}
+
+pub fn raw_put_u32(addr: u64, v: u32) needs { std.Unsafe } {
+    std.ffi.MutPtr<u32>.from_raw(addr).write(v)
+}
+
+pub fn raw_put_i32(addr: u64, v: i32) needs { std.Unsafe } {
+    std.ffi.MutPtr<i32>.from_raw(addr).write(v)
+}
+
+pub fn raw_put_u64(addr: u64, v: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr<u64>.from_raw(addr).write(v)
+}
+
+pub fn raw_put_u16(addr: u64, v: u16) needs { std.Unsafe } {
+    std.ffi.MutPtr<u16>.from_raw(addr).write(v)
+}
+
+pub fn raw_put_u8(addr: u64, v: u8) needs { std.Unsafe } {
+    std.ffi.MutPtr<u8>.from_raw(addr).write(v)
+}
+
+pub fn raw_put_f32(addr: u64, v: f32) needs { std.Unsafe } {
+    std.ffi.MutPtr<f32>.from_raw(addr).write(v)
+}
+
+pub fn raw_put_addr(addr: u64, value: u64) needs { std.Unsafe } {
+    std.ffi.MutPtr<u64>.from_raw(addr).write(value)
+}
+
+/// Copies a Blood byte slice into raw memory (for C pointer fields and staging buffers).
+pub fn raw_store(addr: u64, data: [u8]) needs { std.Unsafe } {
+    let p = std.ffi.MutPtr<u8>.from_raw(addr)
+    let i: u64 = 0u64
+    while i < data.len() {
+        p.write_at(i, data[i])
+        i += 1u64
+    }
+}
+
+/// Reads a byte range from raw memory into a new Blood byte vector.
+pub fn raw_load_vec(addr: u64, len: u64) -> Vec<u8> needs { std.Unsafe } {
+    let out: Vec<u8> = Vec.with_capacity<u8>(len)
+    let p = std.ffi.Ptr<u8>.from_raw(addr)
+    let i: u64 = 0u64
+    while i < len {
+        out.push(p.read_at(i))
+        i += 1u64
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// SDL2
+// ---------------------------------------------------------------------------
+
+/// `SDL_Event` is a 56-byte union; keep 8-byte alignment with the leading timestamp word.
+@repr(C) @derive(Copy)
+pub struct SdlEvent {
+    pub head: u64,
+    pub w: [u32; 12],
+}
+
+pub shareable extern service Sdl {
+    fn SDL_Init(flags: u32) -> i32 = "SDL_Init";
+    fn SDL_InitSubSystem(flags: u32) -> i32 = "SDL_InitSubSystem";
+    fn SDL_QuitSubSystem(flags: u32) = "SDL_QuitSubSystem";
+    fn SDL_WasInit(flags: u32) -> u32 = "SDL_WasInit";
+    fn SDL_Quit() = "SDL_Quit";
+    fn SDL_GetError() -> u64 = "SDL_GetError";
+    fn SDL_CreateWindow(title: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> Option<std.ffi.Ptr<u8>> = "SDL_CreateWindow";
+    fn SDL_DestroyWindow(win: u64) = "SDL_DestroyWindow";
+    fn SDL_StartTextInput() = "SDL_StartTextInput";
+    fn SDL_StopTextInput() = "SDL_StopTextInput";
+    fn SDL_WaitEventTimeout(mut ev: SdlEvent, timeout_ms: i32) -> i32 = "SDL_WaitEventTimeout";
+    fn SDL_PollEvent(mut ev: SdlEvent) -> i32 = "SDL_PollEvent";
+    fn SDL_PushEvent(mut ev: SdlEvent) -> i32 = "SDL_PushEvent";
+    fn SDL_GetModState() -> u16 = "SDL_GetModState";
+    fn SDL_HasClipboardText() -> i32 = "SDL_HasClipboardText";
+    fn SDL_GetClipboardText() -> Option<std.ffi.Ptr<u8>> = "SDL_GetClipboardText";
+    fn SDL_free(p: u64) = "SDL_free";
+    fn SDL_SetClipboardText(text: u64) -> i32 = "SDL_SetClipboardText";
+    fn SDL_SetWindowTitle(win: u64, title: u64) = "SDL_SetWindowTitle";
+    fn SDL_SetWindowFullscreen(win: u64, flags: u32) -> i32 = "SDL_SetWindowFullscreen";
+    fn SDL_Vulkan_GetInstanceExtensions(win: u64, mut count: u32, names: u64) -> i32 = "SDL_Vulkan_GetInstanceExtensions";
+    fn SDL_Vulkan_CreateSurface(win: u64, instance: u64, mut surface: u64) -> i32 = "SDL_Vulkan_CreateSurface";
+    fn SDL_Vulkan_GetDrawableSize(win: u64, mut w: i32, mut h: i32) = "SDL_Vulkan_GetDrawableSize";
+    fn SDL_GetWindowSize(win: u64, mut w: i32, mut h: i32) = "SDL_GetWindowSize";
+}
+
+pub const SDL_INIT_VIDEO: u32 = 0x20u32
+pub const SDL_WINDOW_VULKAN: u32 = 0x10000000u32
+pub const SDL_WINDOW_RESIZABLE: u32 = 0x20u32
+pub const SDL_WINDOW_HIDDEN: u32 = 0x8u32
+pub const SDL_WINDOWPOS_CENTERED: i32 = 0x2FFF0000i32
+pub const SDL_WINDOW_FULLSCREEN_DESKTOP: u32 = 0x1001u32
+
+pub const SDL_QUIT: u32 = 0x100u32
+pub const SDL_WINDOWEVENT: u32 = 0x200u32
+pub const SDL_KEYDOWN: u32 = 0x300u32
+pub const SDL_KEYUP: u32 = 0x301u32
+pub const SDL_TEXTINPUT: u32 = 0x303u32
+pub const SDL_MOUSEMOTION: u32 = 0x400u32
+pub const SDL_MOUSEBUTTONDOWN: u32 = 0x401u32
+pub const SDL_MOUSEBUTTONUP: u32 = 0x402u32
+pub const SDL_MOUSEWHEEL: u32 = 0x403u32
+pub const SDL_USEREVENT: u32 = 0x8000u32
+
+pub const SDL_WINDOWEVENT_RESIZED: u32 = 5u32
+pub const SDL_WINDOWEVENT_SIZE_CHANGED: u32 = 6u32
+pub const SDL_WINDOWEVENT_FOCUS_GAINED: u32 = 12u32
+pub const SDL_WINDOWEVENT_FOCUS_LOST: u32 = 13u32
+pub const SDL_WINDOWEVENT_CLOSE: u32 = 14u32
+
+// ---------------------------------------------------------------------------
+// FreeType
+// ---------------------------------------------------------------------------
+
+pub extern service Ft {
+    fn FT_Init_FreeType(mut library: Option<std.ffi.Ptr<u8>>) -> i32 = "FT_Init_FreeType";
+    fn FT_New_Face(library: u64, path: std.ffi.CStr, face_index: i64, mut face: Option<std.ffi.Ptr<u8>>) -> i32 = "FT_New_Face";
+    fn FT_Set_Pixel_Sizes(face: u64, width: u32, height: u32) -> i32 = "FT_Set_Pixel_Sizes";
+    fn FT_Load_Char(face: u64, code: u64, flags: i32) -> i32 = "FT_Load_Char";
+    fn FT_Done_Face(face: u64) -> i32 = "FT_Done_Face";
+    fn FT_Done_FreeType(library: u64) -> i32 = "FT_Done_FreeType";
+}
+
+pub const FT_LOAD_RENDER: i32 = 4i32
+pub const FT_PIXEL_MODE_GRAY: u8 = 2u8
+
+/// FreeType 2.13 LP64 field offsets (Linux x86-64/arm64, macOS arm64), verified against
+/// `offsetof` on Linux. FT_FaceRec.glyph/size, FT_SizeRec.metrics, FT_GlyphSlotRec.advance/bitmap,
+/// FT_Bitmap rows/width/pitch/buffer/pixel_mode.
+pub const FT_FACE_GLYPH: u64 = 152u64
+pub const FT_FACE_SIZE: u64 = 160u64
+pub const FT_SIZE_METRICS_ASCENDER: u64 = 24u64 + 24u64
+pub const FT_SIZE_METRICS_DESCENDER: u64 = 24u64 + 32u64
+pub const FT_SIZE_METRICS_HEIGHT: u64 = 24u64 + 40u64
+pub const FT_SLOT_ADVANCE_X: u64 = 128u64
+pub const FT_SLOT_BITMAP: u64 = 152u64
+pub const FT_BITMAP_ROWS: u64 = 0u64
+pub const FT_BITMAP_WIDTH: u64 = 4u64
+pub const FT_BITMAP_PITCH: u64 = 8u64
+pub const FT_BITMAP_BUFFER: u64 = 16u64
+pub const FT_BITMAP_PIXEL_MODE: u64 = 26u64
+pub const FT_SLOT_BITMAP_LEFT: u64 = 192u64
+pub const FT_SLOT_BITMAP_TOP: u64 = 196u64

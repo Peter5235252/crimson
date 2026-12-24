@@ -3,11 +3,6 @@
 /// unbounded channel, and wakes `Window.poll` with `blood_ui_post_event`.
 namespace crimson
 
-/// Thread-safe wake into SDL's event queue (`SDL_PushEvent`), so the background PTY reader can
-/// interrupt the UI thread's `SDL_WaitEventTimeout` without touching window state.
-shareable extern service CrWakeSys {
-    fn wake() -> u64 = "cr_wake";
-}
 
 priv const cr_READ_CHUNK: u64 = 65_536u64
 priv const cr_POLL_TIMEOUT_MS: i32 = 50i32
@@ -16,13 +11,13 @@ priv const cr_POLL_TIMEOUT_MS: i32 = 50i32
 /// posted wake is still unconsumed the reader does not enqueue another inbox event. The UI thread
 /// clears the flag *before* draining the channel, so a batch pushed after its last `try_recv`
 /// always posts a fresh wake (no lost wakeups).
-priv fn cr_wake_ui(wake_pending: view std.sync.Shared<std.sync.Atomic<u32>>) needs { CrWakeSys } {
+priv fn cr_wake_ui(wake_pending: view std.sync.Shared<std.sync.Atomic<u32>>) needs { HostWake } {
     let post: bool = wake_pending.with(|a: std.sync.Atomic<u32>| -> bool {
         let (_, swapped) = a.compare_exchange(0u32, 1u32, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
         swapped
     })
     if post {
-        let _ = CrWakeSys.wake()
+        let _ = HostWake.wake()
     }
 }
 
@@ -38,7 +33,7 @@ priv fn cr_pty_reader(
     move sink: std.sync.Sink<Vec<u8>>,
     move stop: std.sync.Shared<std.sync.Atomic<u32>>,
     move wake_pending: std.sync.Shared<std.sync.Atomic<u32>>,
-) needs { CrWakeSys, std.os.Libc } {
+) needs { HostWake, std.os.Libc } {
     defer std.sync.Shared.release_atomic<u32>(move stop)
     defer std.sync.Shared.release_atomic<u32>(move wake_pending)
     defer std.sync.Sink.release<Vec<u8>>(move sink)

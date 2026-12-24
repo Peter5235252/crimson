@@ -4,26 +4,28 @@
 
 <h1 align="center">Crimson</h1>
 
-<p align="center"><strong>A GPU-accelerated, zero-GC terminal written in <a href="https://github.com/anomalyco/blood">Blood</a> — Anomaly's systems programming language.</strong></p>
+<p align="center"><strong>A GPU-accelerated, zero-GC terminal written entirely in <a href="https://github.com/anomalyco/blood">Blood</a> — Anomaly's systems programming language.</strong></p>
 
 <p align="center">
   <a href="https://github.com/Peter5235252/crimson"><img alt="Written in Blood" src="https://img.shields.io/badge/written%20in-Anomaly%27s%20Blood-DC143C?style=for-the-badge"></a>
-  <img alt="Renderer" src="https://img.shields.io/badge/renderer-Vulkan%20%C2%B7%20Metal%20%C2%B7%20D3D12-8E0B23?style=for-the-badge">
+  <img alt="Renderer" src="https://img.shields.io/badge/renderer-Vulkan%20%C2%B7%20pure--Blood%20host-8E0B23?style=for-the-badge">
 </p>
 
-Crimson is a terminal whose terminal logic is written in Blood: the CLI, PTY session, event loop,
-input encoding/decoding, cell-grid builder, selection, theme and tests. Emulation is Anomaly's
-pure-Blood `pkg/vt` VT500/xterm core and the PTY is `pkg/pty`.
+Crimson is a terminal whose own code is written in Blood: the CLI, PTY session, event loop,
+input encoding/decoding, cell-grid builder, selection, theme, tests, and the native host layer
+(SDL2 window/events/clipboard, FreeType glyph atlas, vertex builder, PNG writer and the Vulkan
+backend). Emulation is Anomaly's pure-Blood `pkg/vt` VT500/xterm core and the PTY is `pkg/pty`.
 
-Its renderer is a purpose-built native GPU host layer (C on Linux/Windows, Objective-C on macOS)
-that talks directly to Vulkan on Linux, Metal on macOS and Direct3D 12 on Windows through SDL2 and
-FreeType. There is no WebGPU or `wgpu-native` dependency, no browser/JS runtime, and no generic UI
-toolkit in the frame path.
+There is **no C or Objective-C source in this repository**. The only non-Blood pieces are external
+libraries linked through FFI (SDL2, FreeType, libvulkan/libc) and the two GPU shaders
+(`shaders/terminal.vert`, `shaders/terminal.frag`), which are compiled to SPIR-V and embedded as
+Blood data in `host_shaders.blood`. No WebGPU or `wgpu-native` dependency, no browser/JS runtime,
+and no generic UI toolkit in the frame path.
 
 Default theme: **crimson ink on a pure black ground** — crimson text `#F02D4A` on `#000000`, a
 classic crimson `#DC143C` cursor, and a red-shifted ANSI palette.
 
-![Crimson showcase rendered by the native Vulkan backend](docs/crimson-showcase.png)
+![Crimson showcase rendered by the pure-Blood Vulkan host](docs/crimson-showcase.png)
 
 ![Crimson running a command through a real PTY](docs/crimson-shell.png)
 
@@ -33,32 +35,41 @@ classic crimson `#DC143C` cursor, and a red-shifted ANSI palette.
 SDL2 events ──▶ Blood: cr_handle_key / cr_handle_text / mouse handlers
                  └─ pkg/vt encode_key / encode_mouse / encode_paste ──▶ PTY master (non-blocking)
 
-PTY master ──▶ worker.blood (cr_pty_reader) ──▶ unbounded channel ──▶ SDL wake (cr_wake)
+PTY master ──▶ worker.blood (cr_pty_reader) ──▶ unbounded channel ──▶ HostWake.wake() (SDL_PushEvent)
                  └─ Blood: term.feed(chunk) + cr_drain_replies (vt.Event.Reply answered to the PTY)
                       └─ cr_build_cells: 4 u32 words per cell [codepoint, fg, bg, flags]
-                           └─ cr_host.c: FreeType glyph atlas + triangle-list vertex builder
-                                └─ cr_gpu_vulkan.c / cr_gpu_metal.m / cr_gpu_d3d12.c ──▶ swapchain
+                           └─ host.blood: FreeType glyph atlas + triangle-list vertex builder
+                                └─ host_vk.blood: libvulkan via FFI ──▶ swapchain
 ```
 
 - **Cell grid in Blood.** `cr_build_cells` walks the `pkg/vt` viewport, resolves colours against
   the Crimson palette (ANSI 16, 256-colour cube, truecolour, reverse, dim, selection tint, cursor)
   and writes four `u32` words per cell.
-- **Flat vertex list on the GPU.** The C host merges equal `bg` cells into horizontal runs, draws
-  one textured quad per glyph from a 2048×2048 R8 FreeType coverage atlas, and adds solid quads for
-  underline/double-underline, strike, overline and bar/underline cursor accents. Each frame is a
-  single render pass and a single draw call.
-- **Window and input** are SDL2 (`SDL_WINDOW_VULKAN` on Linux; `CAMetalLayer` on macOS; HWND for
-  D3D12 on Windows). Clipboard is SDL2 clipboard; title follows OSC 0/2; terminal queries (`DA1`,
-  `DSR`, `XTWINOPS`, OSC colour, Kitty keyboard, …) are answered from `pkg/vt`'s `Event.Reply`.
+- **Host layer in Blood.** `host.blood` opens the SDL2 window, translates SDL events, loads the
+  FreeType faces, rasterizes glyphs into a 2048×2048 R8 atlas with a 32768-entry cache, merges
+  equal `bg` cells into horizontal runs, and writes triangles directly into mapped Vulkan vertex
+  memory (`std.ffi.MutPtr<CrVertex>.write_at`). It adds solid quads for underline/double-underline,
+  strike, overline and bar/underline cursor accents. Each frame is a single render pass and a
+  single draw call.
+- **Vulkan in Blood.** `host_vk.blood` declares the libvulkan entry points as an `extern service`
+  and drives instance/device selection, swapchain, render pass, descriptor sets, pipeline,
+  atlas upload and present. `host_vk_types.blood` mirrors the needed Vulkan C ABI structs and
+  constants (generated by `tools/gen-vk-types.py`), so the build needs no Vulkan headers.
+- **PNG in Blood.** `--screenshot` renders offscreen to an RGBA8 target and writes the PNG using
+  `std.compress.deflate.deflate_zlib` plus a pure-Blood CRC32; no zlib C calls.
+- **Window and input** are SDL2 (`SDL_WINDOW_VULKAN`), clipboard is SDL2 clipboard, title follows
+  OSC 0/2, terminal queries (`DA1`, `DSR`, `XTWINOPS`, OSC colour, Kitty keyboard, …) are answered
+  from `pkg/vt`'s `Event.Reply`.
 - **Batched PTY worker.** A background thread polls the non-blocking master fd, reads up to
-  ~512 KiB per batch into a channel and posts one coalesced SDL wake. Input writes retry on
-  `WouldBlock` with a short `poll(POLLOUT)` so large pastes are never truncated.
+  ~512 KiB per batch into a channel and posts one coalesced wake through the stateless
+  `HostWake` layer (`SDL_PushEvent`). Input writes retry on `WouldBlock` with a short
+  `poll(POLLOUT)` so large pastes are never truncated.
 - **Frame pacing.** User input bypasses the burst ceiling; PTY-driven repaints are coalesced to at
   most one per 6 ms. Idle sleeps in `SDL_WaitEventTimeout` until the next cursor-blink deadline.
 - **Measured here** (NVIDIA GTX 1660 SUPER, NVIDIA 620.85 driver, Vulkan, KDE Wayland): window +
-  device init ~126 ms, first frame on screen ~130 ms; 100×30 frame build ~60 µs with ~140–170 µs
-  for C vertex building + GPU render + present; a fullscreen 190×46 frame is ~175 µs build and
-  ~165 µs render + present. Run `CRIMSON_TRACE=1 ./bin/crimson` to see live numbers.
+  device init ~135 ms; 100×30 frame build ~54 µs with ~105–145 µs for GPU render + present; a
+  fullscreen 190×46 frame is ~180 µs build and ~120–185 µs render + present. Run
+  `CRIMSON_TRACE=1 ./bin/crimson` to see live numbers.
 
 ## Status: experimental (honest notes)
 
@@ -69,37 +80,44 @@ This is a new terminal written in a language that is itself new and early:
   repository notes known gaps in its ownership checker and unaudited cryptography/TLS. Expect
   breaking 0.x changes and pin the toolchain.
 - **Crimson is a newly written terminal in an already new language.** The Blood code sits on
-  `pkg/vt` (emulation), `pkg/pty` (PTY) and the hand-written C/Objective-C GPU host in `native/`,
-  not on a decade-hardened emulator or toolkit. Expect rough edges, missing conveniences and bugs;
-  please report them.
-- **Backend coverage is uneven.** The Linux Vulkan backend is the one built, tested and used here.
-  The macOS Metal and Windows D3D12 backends are implemented in-tree but have **not** been run or
-  verified on those platforms.
-- **What is checked here:** `blood check`, 8 `blood test` cases, `./build.sh`, offscreen
-  `--screenshot` renders through Vulkan, and fullscreen toggling on KDE Wayland / NVIDIA Vulkan
+  `pkg/vt` (emulation), `pkg/pty` (PTY) and a hand-written Blood host layer over SDL2/FreeType/
+  libvulkan, not on a decade-hardened emulator or toolkit. Expect rough edges, missing
+  conveniences and bugs; please report them.
+- **Platform coverage is Linux-only right now.** The pure-Blood host + Vulkan backend is built,
+  tested and used here on Linux. The previous C/Objective-C macOS Metal and Windows D3D12
+  backends were removed with the pure-Blood migration; their Blood ports are **not written or
+  verified yet**, and `package.blood` only configures the Linux link. macOS/Windows versions
+  therefore do not build at this commit (the old C/ObjC implementations remain in git history).
+- **Port parity was checked here.** During the migration, the pure-Blood host produced
+  pixel-identical offscreen renders to the previous C host for the same PTY command and DSR query
+  test, and the fullscreen toggle regression produced only `ok=1` frames.
+- **What is checked here:** `blood check`, 11 `blood test` cases, `blood lint` (our files clean),
+  `./build.sh`, offscreen `--screenshot` renders through Vulkan, DSR reply handling, and
+  fullscreen toggling on KDE Wayland / NVIDIA Vulkan
   (`CRIMSON_TEST_FULLSCREEN_MS=600 CRIMSON_TRACE=1 ./bin/crimson --cmd 'sleep 8'`).
 
-## Native backends
+## Backends
 
-| Platform | API | File | Status |
+| Platform | API | Implementation | Status |
 |---|---|---|---|
-| Linux | **Vulkan** 1.1 (libvulkan, SDL2 `VkSurfaceKHR`, vendored headers) | `native/cr_gpu_vulkan.c` | Built and verified here (NVIDIA GTX 1660 SUPER, driver 620.85) |
-| macOS | **Metal** (`CAMetalLayer` via SDL2, MSL compiled at launch) | `native/cr_gpu_metal.m` | Implemented in-tree; not run or verified on macOS |
-| Windows | **Direct3D 12** (flip-model swapchain via HWND, HLSL via `D3DCompile`) | `native/cr_gpu_d3d12.c` | Implemented in-tree; not run or verified on Windows |
+| Linux | **Vulkan** 1.1 (libvulkan, SDL2 `VkSurfaceKHR`) | `host_vk.blood`, `host_vk_types.blood` | Built and verified here (NVIDIA GTX 1660 SUPER, driver 620.85) |
+| macOS | **Metal** (`CAMetalLayer` via SDL2, MSL compiled at launch) | — | Blood port pending; not implemented or verified |
+| Windows | **Direct3D 12** (flip-model swapchain via HWND, HLSL via `D3DCompile`) | — | Blood port pending; not implemented or verified |
 
-Shared host code (`native/cr_host.c`) handles SDL2 window/input/clipboard, FreeType rasterization
-into the glyph atlas, quad building and PNG capture (zlib on Linux/macOS, a stored-deflate
-fallback on Windows). The GPU interfaces are declared in `native/cr_gpu.h`.
+Shared host code (`host.blood`, `host_ffi.blood`) handles SDL2 window/input/clipboard, FreeType
+rasterization into the glyph atlas, quad building and PNG capture on every platform once a GPU
+backend is wired in.
 
-The GLSL shaders live in `native/shaders/` and are compiled to SPIR-V embedded in
-`native/cr_vulkan_shaders.h` by `tools/gen-vulkan-shaders.sh`. The Metal backend embeds MSL
-source; the D3D12 backend embeds HLSL compiled at launch.
+The GLSL shaders live in `shaders/` and are compiled to SPIR-V `u32` arrays in
+`host_shaders.blood` by `tools/gen-vulkan-shaders.sh` (needs `glslc`). The Metal/D3D12 Blood ports,
+when written, will embed their MSL/HLSL source as Blood strings and compile at launch like the
+previous C backends did.
 
 ## Build
 
 Linux prerequisites (Arch names): `clang`, `sdl2`, `vulkan-icd-loader` + a Vulkan driver,
-`freetype2`, `zlib`. Vulkan headers are vendored under `native/third_party/vulkan` (Apache-2.0),
-so no Vulkan SDK is needed.
+`freetype2`. No zlib development package and no Vulkan SDK/headers are needed: PNG deflate comes
+from Blood's `std.compress`, and the Vulkan struct/constant mirror is checked in as Blood code.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -107,9 +125,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood check && blood test && blood lint
 ```
 
-macOS (not verified here): `brew install sdl2 freetype`; the manifest passes Homebrew include
-paths and links `Metal`, `QuartzCore`, `Foundation`. Windows (not verified here): SDL2 + FreeType
-headers on the compiler include path, plus `d3d12`, `dxgi`, `d3dcompiler`, `dxguid`.
+Offscreen screenshots need no display server (only a Vulkan device/ICD).
 
 ## Run
 
@@ -118,7 +134,7 @@ headers on the compiler include path, plus `d3d12`, `dxgi`, `d3dcompiler`, `dxgu
 ./bin/crimson --cmd "ls --color"       # run one command
 ./bin/crimson --dir ~/code             # working directory
 ./bin/crimson --demo                   # print the Crimson showcase first
-./bin/crimson --screenshot out.png     # native GPU offscreen 2x PNG of the showcase
+./bin/crimson --screenshot out.png     # GPU offscreen 2x PNG of the showcase
 ./bin/crimson --screenshot out.png --cmd "sh demo.sh"   # run a command through a PTY and capture
 ```
 
@@ -157,11 +173,16 @@ headers on the compiler include path, plus `d3d12`, `dxgi`, `d3dcompiler`, `dxgu
 | `worker.blood` | `cr_pty_reader`: background PTY reader on the master fd → unbounded channel + coalesced SDL wake |
 | `theme.blood` | Crimson palette, `0xRRGGBB` packing, colour mixing, xterm-256 resolution |
 | `theme_tests.blood` | Theme, colour maths, CLI parsing, title sanitizing and demo-text tests |
-| `native/cr_host.c` | SDL2 window/events/clipboard, FreeType glyph atlas, quad builder, PNG writer |
-| `native/cr_gpu_vulkan.c` | Linux Vulkan backend (instance, device, swapchain, pipeline, render pass) |
-| `native/cr_gpu_metal.m` | macOS Metal backend |
-| `native/cr_gpu_d3d12.c` | Windows D3D12 backend |
-| `native/shaders/` + `tools/gen-vulkan-shaders.sh` | GLSL sources and SPIR-V header generator |
+| `host.blood` | `NativeHost`: SDL2 window/events/clipboard, FreeType glyph atlas + cache, quad builder, PNG writer, `HostWakeLive` |
+| `host_ffi.blood` | Extern services `Crt`, `Sdl`, `Ft`, SDL/FreeType constants + FreeType LP64 offsets, raw-memory helpers |
+| `host_vk.blood` | Extern service `Vk` and `HostVk`: instance/device, swapchain, render pass, pipeline, uploads, present, capture, shutdown |
+| `host_vk_types.blood` | Generated Vulkan ABI structs and constants |
+| `host_shaders.blood` | Generated SPIR-V `u32` arrays for the terminal shaders |
+| `host_tests.blood` | Pure-Blood PNG CRC32, key mapping and modifier-bit tests |
+| `shaders/terminal.{vert,frag}` | GLSL shader sources (the only non-Blood program code) |
+| `tools/gen-vulkan-shaders.sh` | Regenerates `host_shaders.blood` from `shaders/` with `glslc` |
+| `tools/gen-vk-types.py` | Regenerates `host_vk_types.blood` from a Vulkan `vulkan_core.h` |
+| `blood-lint.json` | Allows `large_copy_struct` for generated Vulkan POD descriptors |
 | `assets/crimson-logo.svg` / `.png` | Pixel-art, straight-line blood-red "C" logo |
 
 ## Design notes
