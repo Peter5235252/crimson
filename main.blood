@@ -797,6 +797,24 @@ priv fn cr_handle_wheel(mut app: CrApp, mut p: pty.Pty, fd: i32, dx: i32, dy: i3
     cr_touch(mut app, now_ns)
 }
 
+/// Answers terminal queries (DA1, DSR, XTWINOPS, OSC colour, kitty keyboard, ...). `pkg/vt`
+/// queues the reply bytes as `vt.Event.Reply`; a host that drops them leaves shells such as
+/// fish and bash waiting for a terminal response at startup, which looks like a locked terminal.
+priv fn cr_drain_replies(mut term: vt.Terminal, mut p: pty.Pty, fd: i32) needs { pty.PtySys, std.os.Libc } {
+    let events: Vec<vt.Event> = Vec.new<vt.Event>()
+    term.drain_events(mut events)
+    for ev in move events {
+        match move ev {
+            .Reply(bytes) => {
+                if bytes.len() > 0u64 {
+                    cr_pty_write(mut p, fd, bytes.view_of())
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 priv fn cr_sync_title(mut app: CrApp) needs { CrNative } {
     let raw: str = app.term.title()
     if raw.len() == 0u64 { return }
@@ -862,6 +880,7 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
                 eof = is_eof
                 if got > 0u64 {
                     term.feed(rx.view_of())
+                    cr_drain_replies(mut term, mut p, fd)
                     rx.clear()
                     saw = true
                     last_rx_ns = tnow
@@ -1054,6 +1073,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                 app.dirty = true
             }
             if got_data {
+                cr_drain_replies(mut app.term, mut pt, pty_fd)
                 cr_sync_title(mut app)
                 cursor_on = true
                 next_blink_ns = now + CR_BLINK_NS
@@ -1156,6 +1176,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                         app.sel.active = false
                         app.dragging = false
                         app.term.resize(new_rows, new_cols)
+                        cr_drain_replies(mut app.term, mut pt, pty_fd)
                         cr_pty_resize(pt, new_rows, new_cols)
                         app.dirty = true
                         input_dirty = true

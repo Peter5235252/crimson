@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/crimson-logo.png" width="180" alt="Crimson logo: a stylized blood-red C with a droplet on a dark rounded square">
+  <img src="assets/crimson-logo.png" width="180" alt="Crimson logo: a pixelated, straight-line blood-red C on a dark pixel grid">
 </p>
 
 <h1 align="center">Crimson</h1>
@@ -93,6 +93,9 @@ the compiler include path, plus `d3d12`, `dxgi`, `d3dcompiler`, `dxguid`.
 
 - Type directly; printable text uses SDL's text input, named/control keys go through `pkg/vt`'s
   encoder (application cursor keys, newline mode and Kitty keyboard flags are honoured).
+- Terminal queries (`DA1`, cursor position `DSR`, `XTWINOPS`, OSC colour, kitty keyboard, ...) are
+  answered from `pkg/vt`'s `Event.Reply` stream, so shells like fish and bash finish their startup
+  probing immediately instead of waiting on an unanswered query.
 - **Ctrl+Shift+C** copies the current selection; **Ctrl+Shift+V** pastes (bracketed paste when the
   application asked for it). Drag with the left mouse button to select, double/triple clicks are
   passed through to apps that request mouse reporting.
@@ -128,8 +131,9 @@ the compiler include path, plus `d3d12`, `dxgi`, `d3dcompiler`, `dxguid`.
 
 ## Design notes
 
-- The logo is a stylized blood-red "C" crescent with a droplet in its opening, on a dark rounded
-  square (`assets/crimson-logo.svg`, rendered to PNG with `rsvg-convert`).
+- The logo is drawn on a 32×32 pixel grid: an angular, straight-line blood-red "C" (octagonal
+  chamfered outline, no curves) with flat bevel pixels on a dark pixel-dithered ground
+  (`assets/crimson-logo.svg`, rendered to PNG with `rsvg-convert`).
 - `pkg/pty`'s master fd is non-blocking; the worker polls it and forwards raw chunks. Input writes
   retry on `WouldBlock` with a short `poll(POLLOUT)` so large pastes are never truncated.
 - Selection is tracked as absolute `(row, col)` points in Blood; copying builds a `vt.Selection`

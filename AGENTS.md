@@ -32,6 +32,9 @@ CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, fr
 - FFI slice args `[T]` / `mut [T]` pass `(ptr, len)`; C prototypes in `native/` must include the
   matching length parameter right after the pointer.
 - Keep `theme.blood` pure data/maths and cover changes in `theme_tests.blood`.
+- After `term.feed`/`resize`, always call `cr_drain_replies`: `pkg/vt` queues `vt.Event.Reply`
+  bytes for terminal queries (DA1, DSR, OSC colour, kitty keyboard, ...); dropping them makes fish
+  and bash hang at startup waiting for a terminal response.
 
 ## Native layout
 
