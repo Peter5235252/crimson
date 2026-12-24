@@ -305,7 +305,7 @@ static void vk_destroy_swapchain(void) {
 
 static int vk_make_swapchain(int want_w, int want_h) {
     VkSurfaceCapabilitiesKHR caps;
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.pd, g.surface, &caps);
+    if (vkGetPhysicalDeviceSurfaceCapabilitiesKHR(g.pd, g.surface, &caps) != VK_SUCCESS) return 0;
     uint32_t fmt_count = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(g.pd, g.surface, &fmt_count, NULL);
     if (fmt_count == 0) return 0;
@@ -323,24 +323,16 @@ static int vk_make_swapchain(int want_w, int want_h) {
         if (!found) chosen = fmts[0];
     }
     free(fmts);
-    int rebuilt = 0;
-    if (!g.rp || chosen.format != g.format) {
-        g.format = chosen.format;
-        if (!vk_make_render_pass(g.format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)) return 0;
-        rebuilt = 1;
-    }
-    if (rebuilt && !vk_make_pipeline()) return 0;
 
     uint32_t pm_count = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g.pd, g.surface, &pm_count, NULL);
     VkPresentModeKHR *pms = calloc(pm_count ? pm_count : 1, sizeof(*pms));
     if (pm_count) vkGetPhysicalDeviceSurfacePresentModesKHR(g.pd, g.surface, &pm_count, pms);
     VkPresentModeKHR pm = VK_PRESENT_MODE_FIFO_KHR;
-    for (uint32_t i = 0; i < pm_count; i++) {
-        if (pms[i] == VK_PRESENT_MODE_MAILBOX_KHR) { pm = VK_PRESENT_MODE_MAILBOX_KHR; break; }
-    }
+    /* FIFO (vsync) is the compatible choice on Wayland fullscreen transitions; MAILBOX is
+     * available on this driver but stalls/reports NOT_READY across fullscreen switches. */
+    (void)pms;
     free(pms);
-    g.present_mode = pm;
 
     VkExtent2D ext = caps.currentExtent;
     if (ext.width == 0xFFFFFFFFu || ext.height == 0xFFFFFFFFu) {
@@ -352,7 +344,6 @@ static int vk_make_swapchain(int want_w, int want_h) {
         if (ext.height > caps.maxImageExtent.height) ext.height = caps.maxImageExtent.height;
     }
     if (ext.width == 0 || ext.height == 0) return 0;
-    g.extent = ext;
 
     uint32_t count = caps.minImageCount + 1u;
     if (caps.maxImageCount > 0 && count > caps.maxImageCount) count = caps.maxImageCount;
@@ -362,6 +353,15 @@ static int vk_make_swapchain(int want_w, int want_h) {
         else if (caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) alpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
         else alpha = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
     }
+
+    int format_changed = (!g.rp || chosen.format != g.format);
+    VkFormat new_format = chosen.format;
+    if (format_changed) {
+        if (!vk_make_render_pass(new_format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)) return 0;
+        g.format = new_format;
+        if (!vk_make_pipeline()) return 0;
+    }
+
     VkSwapchainCreateInfoKHR sci = {0};
     sci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     sci.surface = g.surface;
@@ -376,32 +376,62 @@ static int vk_make_swapchain(int want_w, int want_h) {
     sci.compositeAlpha = alpha;
     sci.presentMode = pm;
     sci.clipped = VK_TRUE;
-    if (vkCreateSwapchainKHR(g.dev, &sci, NULL, &g.swapchain) != VK_SUCCESS) return 0;
-    vkGetSwapchainImagesKHR(g.dev, g.swapchain, &g.image_count, NULL);
-    g.images = calloc(g.image_count, sizeof(VkImage));
-    g.views = calloc(g.image_count, sizeof(VkImageView));
-    g.fbs = calloc(g.image_count, sizeof(VkFramebuffer));
-    vkGetSwapchainImagesKHR(g.dev, g.swapchain, &g.image_count, g.images);
-    for (uint32_t i = 0; i < g.image_count; i++) {
+    sci.oldSwapchain = g.swapchain;
+    VkSwapchainKHR new_sc = VK_NULL_HANDLE;
+    if (vkCreateSwapchainKHR(g.dev, &sci, NULL, &new_sc) != VK_SUCCESS) return 0;
+
+    uint32_t n = 0;
+    vkGetSwapchainImagesKHR(g.dev, new_sc, &n, NULL);
+    if (n == 0) { vkDestroySwapchainKHR(g.dev, new_sc, NULL); return 0; }
+    VkImage *n_images = calloc(n, sizeof(VkImage));
+    VkImageView *n_views = calloc(n, sizeof(VkImageView));
+    VkFramebuffer *n_fbs = calloc(n, sizeof(VkFramebuffer));
+    if (!n_images || !n_views || !n_fbs) { free(n_images); free(n_views); free(n_fbs); vkDestroySwapchainKHR(g.dev, new_sc, NULL); return 0; }
+    vkGetSwapchainImagesKHR(g.dev, new_sc, &n, n_images);
+    int ok = 1;
+    for (uint32_t i = 0; i < n && ok; i++) {
         VkImageViewCreateInfo vi = {0};
         vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        vi.image = g.images[i];
+        vi.image = n_images[i];
         vi.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vi.format = chosen.format;
         vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
         vi.subresourceRange.levelCount = 1;
         vi.subresourceRange.layerCount = 1;
-        if (vkCreateImageView(g.dev, &vi, NULL, &g.views[i]) != VK_SUCCESS) return 0;
+        if (vkCreateImageView(g.dev, &vi, NULL, &n_views[i]) != VK_SUCCESS) { ok = 0; break; }
         VkFramebufferCreateInfo fbi = {0};
         fbi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         fbi.renderPass = g.rp;
         fbi.attachmentCount = 1;
-        fbi.pAttachments = &g.views[i];
+        fbi.pAttachments = &n_views[i];
         fbi.width = ext.width;
         fbi.height = ext.height;
         fbi.layers = 1;
-        if (vkCreateFramebuffer(g.dev, &fbi, NULL, &g.fbs[i]) != VK_SUCCESS) return 0;
+        if (vkCreateFramebuffer(g.dev, &fbi, NULL, &n_fbs[i]) != VK_SUCCESS) { ok = 0; break; }
     }
+    if (!ok) {
+        for (uint32_t i = 0; i < n; i++) {
+            if (n_fbs[i]) vkDestroyFramebuffer(g.dev, n_fbs[i], NULL);
+            if (n_views[i]) vkDestroyImageView(g.dev, n_views[i], NULL);
+        }
+        free(n_images); free(n_views); free(n_fbs);
+        vkDestroySwapchainKHR(g.dev, new_sc, NULL);
+        return 0;
+    }
+    /* Swap in the new chain; the old one is retired by vkCreateSwapchainKHR. */
+    for (uint32_t i = 0; i < g.image_count; i++) {
+        if (g.fbs) vkDestroyFramebuffer(g.dev, g.fbs[i], NULL);
+        if (g.views) vkDestroyImageView(g.dev, g.views[i], NULL);
+    }
+    free(g.fbs); free(g.views); free(g.images);
+    if (g.swapchain) vkDestroySwapchainKHR(g.dev, g.swapchain, NULL);
+    g.swapchain = new_sc;
+    g.images = n_images;
+    g.views = n_views;
+    g.fbs = n_fbs;
+    g.image_count = n;
+    g.extent = ext;
+    g.present_mode = pm;
     return 1;
 }
 
@@ -731,16 +761,26 @@ int cr_gpu_present(const CrVertex *verts, uint32_t count, int w, int h,
 
     uint32_t image_index = 0;
     if (!g.capture) {
-        for (int attempt = 0; attempt < 3; attempt++) {
+        if (g.swapchain == VK_NULL_HANDLE) {
+            if (!vk_make_swapchain(w, h)) return 0;
+        } else if ((int)g.extent.width != w || (int)g.extent.height != h) {
+            /* Fullscreen / resize: rebuild before acquiring so we never draw into a stale chain. */
+            vkDeviceWaitIdle(g.dev);
+            if (!vk_make_swapchain(w, h)) return 0;
+        }
+        int acquired = 0;
+        for (int attempt = 0; attempt < 2 && !acquired; attempt++) {
             VkResult ar = vkAcquireNextImageKHR(g.dev, g.swapchain, UINT64_MAX, g.sem_avail, VK_NULL_HANDLE, &image_index);
+            if (ar == VK_SUCCESS || ar == VK_SUBOPTIMAL_KHR) { acquired = 1; break; }
             if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
-                vk_destroy_swapchain();
+                vkDeviceWaitIdle(g.dev);
                 if (!vk_make_swapchain(w, h)) return 0;
                 continue;
             }
-            if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) return 0;
-            break;
+            /* NOT_READY / TIMEOUT: surface is mid-transition; skip this frame, keep the chain. */
+            return 0;
         }
+        if (!acquired) return 0;
     }
 
     vkResetCommandBuffer(g.cmd, 0);
@@ -826,11 +866,9 @@ int cr_gpu_present(const CrVertex *verts, uint32_t count, int w, int h,
     pi.pSwapchains = &g.swapchain;
     pi.pImageIndices = &image_index;
     VkResult pr = vkQueuePresentKHR(g.queue, &pi);
-    if (pr == VK_ERROR_OUT_OF_DATE_KHR || pr == VK_SUBOPTIMAL_KHR) {
-        vkDeviceWaitIdle(g.dev);
-        vk_destroy_swapchain();
-        if (!vk_make_swapchain(w, h)) return 0;
-    }
+    /* OUT_OF_DATE / SUBOPTIMAL is left for the next frame's size check or acquire result: the
+     * compositor may still be retiring the chain, so we never destroy it here. */
+    (void)pr;
     return 1;
 }
 

@@ -52,6 +52,7 @@ extern service CrNative {
     fn save_png(path: [u8]) -> u64 = "cr_save_png";
     fn wait_events(mut out: [u32], timeout_ms: u32) -> u64 = "cr_wait_events";
     fn set_title(title: [u8]) = "cr_set_title";
+    fn set_fullscreen(on: u64) = "cr_set_fullscreen";
     fn clipboard_get(mut out: [u8]) -> u64 = "cr_clipboard_get";
     fn clipboard_set(text: [u8]) = "cr_clipboard_set";
     fn gpu_info(mut out: [u8]) -> u64 = "cr_gpu_info";
@@ -258,6 +259,7 @@ priv struct CrApp {
     dragging: bool,
     sel: CrSel,
     last_title: str,
+    fullscreen: bool,
 }
 
 priv fn cr_vrgb(c: CrRgb) -> vt.Rgb {
@@ -676,6 +678,11 @@ priv fn cr_handle_key(
         }
     }
     if superk { return () }
+    if code == 25u32 && !ctrl && !alt && !shift {
+        app.fullscreen = !app.fullscreen
+        CrNative.set_fullscreen(if app.fullscreen { 1u64 } else { 0u64 })
+        return ()
+    }
     let named: bool = code != 0u32
     let send: bool = named || (ctrl && !alt)
     if !send { return () }
@@ -920,6 +927,7 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
         dragging: false,
         sel: CrSel {},
         last_title: "",
+        fullscreen: false,
     }
     let cv: [u32] = std.buf.slice_mut<u32>(mut cellz, 0u64, cols * rows * 4u64)
     cr_build_cells(app, mut cv)
@@ -941,6 +949,10 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 {
     let t_boot: u64 = std.sys.Clock.now()
     let trace_on: bool = std.sys.Env.var("CRIMSON_TRACE") is .Some(_)
+    let fs_test_ms: u64 = match std.sys.Env.var("CRIMSON_TEST_FULLSCREEN_MS") {
+        .Some(v) => std.num.parse_u64(v) ?? 0u64,
+        .None => 0u64,
+    }
     let theme: CrTheme = crimson_theme()
     let mbuf: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
     let mv: [u32] = std.buf.slice_mut<u32>(mut mbuf, 0u64, 3u64)
@@ -1005,6 +1017,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         dragging: false,
         sel: CrSel {},
         last_title: "",
+        fullscreen: false,
     }
     if args.demo {
         app.term.feed_str(cr_demo_text())
@@ -1033,9 +1046,26 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         let rows_now: u64 = app.rows
         let cols_now: u64 = app.cols
         let noticed = false
+        let fs_stage: u32 = 0u32
 
         while open {
             let now: u64 = std.sys.Clock.now()
+            if fs_test_ms > 0u64 {
+                let el: u64 = if now >= t_boot { now - t_boot } else { 0u64 }
+                if fs_stage == 0u32 && el >= fs_test_ms {
+                    fs_stage = 1u32
+                    if trace_on { cr_trace("test: fullscreen on") }
+                    CrNative.set_fullscreen(1u64)
+                } else if fs_stage == 1u32 && el >= fs_test_ms * 2u64 {
+                    fs_stage = 2u32
+                    if trace_on { cr_trace("test: fullscreen off") }
+                    CrNative.set_fullscreen(0u64)
+                } else if fs_stage == 2u32 && el >= fs_test_ms * 3u64 {
+                    fs_stage = 3u32
+                    if trace_on { cr_trace("test: fullscreen on (2)") }
+                    CrNative.set_fullscreen(1u64)
+                }
+            }
 
             // 1. Drain every PTY chunk queued by the reader thread.
             let got_data = false
@@ -1117,6 +1147,11 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                     app.cell_w, app.cell_h, app.pad_x, app.pad_y, app.theme.bg.pack(), app.theme.cursor.pack(),
                 )
                 let t1: u64 = std.sys.Clock.now()
+                if ok == 0u64 {
+                    // Surface transition (fullscreen/resize) or temporary swapchain loss: keep the
+                    // pane dirty so the next paced frame retries instead of freezing on a stale image.
+                    app.dirty = true
+                }
                 has_presented = true
                 last_present_ns = t1
                 if trace_on {

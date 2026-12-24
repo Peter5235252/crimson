@@ -9,6 +9,7 @@ uint64_t cr_save_png(const uint8_t *path, uint64_t path_len);
 uint64_t cr_wait_events(uint32_t *out, uint64_t out_len, uint32_t timeout_ms);
 uint64_t cr_wake(void);
 void cr_set_title(const uint8_t *title, uint64_t len);
+void cr_set_fullscreen(uint64_t on);
 uint64_t cr_clipboard_get(uint8_t *out, uint64_t cap);
 void cr_clipboard_set(const uint8_t *text, uint64_t len);
 uint64_t cr_gpu_info(uint8_t *out, uint64_t cap);

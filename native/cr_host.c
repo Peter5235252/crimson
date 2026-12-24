@@ -56,13 +56,11 @@ static uint8_t atlas[CR_ATLAS_W * CR_ATLAS_H];
 static int atlas_dirty = 1;
 static int atlas_x = 2, atlas_y = 0, atlas_shelf = 2;
 static CrGlyph cache[CR_CACHE_CAP];
-static uint32_t cache_used = 0;
 
 static SDL_Window *win;
 static int capture_mode = 0;
 static int cap_w = 0, cap_h = 0;
 static uint8_t *cap_pixels = NULL;
-static int want_quit = 0;
 
 static CrVertex *verts = NULL;
 static uint32_t vcount = 0, vcap = 0;
@@ -77,7 +75,6 @@ static void atlas_reset(void) {
     atlas[0] = 255; atlas[1] = 255; atlas[CR_ATLAS_W] = 255; atlas[CR_ATLAS_W + 1] = 255;
     atlas_x = 2; atlas_y = 0; atlas_shelf = 2;
     memset(cache, 0, sizeof(cache));
-    cache_used = 0;
     atlas_dirty = 1;
 }
 
@@ -94,7 +91,6 @@ static CrGlyph *cache_slot(uint32_t key) {
 }
 
 static void cache_put(CrGlyph *slot, CrGlyph val) {
-    if (slot->key == 0 && val.key != 0) cache_used++;
     *slot = val;
 }
 
@@ -556,7 +552,6 @@ static uint64_t convert_event(const SDL_Event *ev, uint32_t *out, uint64_t cap, 
             return emit_event(out, cap, n, CR_EV_QUIT, 0, 0, 0, 0, NULL);
         case SDL_WINDOWEVENT:
             if (ev->window.event == SDL_WINDOWEVENT_CLOSE) {
-                want_quit = 1;
                 return emit_event(out, cap, n, CR_EV_QUIT, 0, 0, 0, 0, NULL);
             }
             if (ev->window.event == SDL_WINDOWEVENT_SIZE_CHANGED || ev->window.event == SDL_WINDOWEVENT_RESIZED) {
@@ -624,6 +619,11 @@ static void copy_title(char *dst, size_t cap, const uint8_t *src, size_t len) {
     size_t i = 0;
     for (; i + 1 < cap && i < len && src[i]; i++) dst[i] = (char)src[i];
     dst[i] = 0;
+}
+
+void cr_set_fullscreen(uint64_t on) {
+    if (!win || capture_mode) return;
+    SDL_SetWindowFullscreen(win, on != 0u ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
 }
 
 void cr_set_title(const uint8_t *title, uint64_t len) {

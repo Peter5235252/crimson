@@ -46,3 +46,10 @@ CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, fr
 - Cell flag/event constants are duplicated in `main.blood` and `native/cr_host.c`; keep them in sync.
 - Shader edits: run `tools/gen-vulkan-shaders.sh` (needs `glslc`) to regenerate
   `native/cr_vulkan_shaders.h`.
+- Fullscreen/resize safety (Vulkan): rebuild the swapchain *before* acquiring when the drawable
+  extent differs from `g.extent` (vkDeviceWaitIdle first; keep the old chain if creation fails).
+  Treat VK_NOT_READY/VK_TIMEOUT from vkAcquireNextImageKHR as "skip this frame", and never destroy
+  the swapchain inside present. Regression check: `CRIMSON_TEST_FULLSCREEN_MS=600 CRIMSON_TRACE=1
+  ./bin/crimson --cmd 'sleep 8'` must print only `ok=1` frames and no crash.
+- Honesty: the README "Status: experimental" section must keep saying Blood is pre-alpha, that
+  Crimson is a newly written terminal in a new language, and that Metal/D3D12 are unverified.

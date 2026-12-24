@@ -46,6 +46,25 @@ classic crimson `#DC143C` cursor, and a red-shifted ANSI palette.
 - **Faster start.** Window + device init measured at ~126 ms on this machine (the previous
   wgpu-native path took ~195 ms), with the first frame on screen at ~128 ms.
 
+## Status: experimental (honest notes)
+
+This is a new terminal written in a language that is itself new and early:
+
+- **Blood is pre-alpha.** Crimson pins Blood `0.0.19`, the language's first public pre-alpha
+  release (December 2026). Blood changes without backward compatibility before 1.0; Blood's own
+  repository notes known gaps in its ownership checker and unaudited cryptography/TLS. Expect
+  breaking 0.x changes and pin the toolchain.
+- **Crimson is a newly written terminal in an already new language.** It is a small, fresh
+  codebase on top of `pkg/vt` (emulation), `pkg/pty` (PTY) and a hand-written native GPU host
+  (`native/`), not a decade-hardened emulator. Expect rough edges, missing conveniences and bugs;
+  please report them.
+- **Backend coverage is uneven.** The Linux Vulkan backend is the one built, tested and used here
+  (KDE Wayland, NVIDIA). The macOS Metal and Windows D3D12 backends are implemented in-tree but
+  have **not** been run or verified on those platforms.
+- **What is checked here:** `blood check`, 8 `blood test` cases, `./build.sh`, offscreen
+  `--screenshot` renders through Vulkan, and fullscreen toggling on KDE Wayland / NVIDIA Vulkan
+  (`CRIMSON_TEST_FULLSCREEN_MS=600 CRIMSON_TRACE=1 ./bin/crimson --cmd 'sleep 8'`).
+
 ## Native backends
 
 | Platform | API | File | Status |
@@ -101,6 +120,7 @@ the compiler include path, plus `d3d12`, `dxgi`, `d3dcompiler`, `dxguid`.
   passed through to apps that request mouse reporting.
 - Mouse wheel scrolls the 10,000-line scrollback; **Shift+PageUp/PageDown** scroll by page.
   Typing snaps back to the bottom.
+- **F11** toggles fullscreen (the window manager's fullscreen button / shortcut works too).
 - The window title follows OSC 0/2 from the shell.
 - Apps that enable mouse tracking receive press/release/move/wheel reports from `pkg/vt`'s encoder.
 - `CRIMSON_TRACE=1` prints GPU backend, cell metrics, batches and per-frame `build_us`/`render_us`.
@@ -130,6 +150,13 @@ the compiler include path, plus `d3d12`, `dxgi`, `d3dcompiler`, `dxguid`.
 | `assets/crimson-logo.svg` / `.png` | Stylized blood-red "C" logo |
 
 ## Design notes
+
+- Fullscreen and resize: the Vulkan swapchain is rebuilt *before* acquiring an image whenever the
+  drawable extent differs from the current chain (after `vkDeviceWaitIdle`, with the old chain
+  passed as `oldSwapchain` and kept intact if creation fails). `VK_NOT_READY`/`VK_TIMEOUT` from
+  `vkAcquireNextImageKHR` is treated as "surface mid-transition, skip this frame"; the swapchain is
+  never destroyed inside `vkQueuePresentKHR`. This fixed a device-loss crash and a ~1 s stall when
+  toggling fullscreen on Wayland.
 
 - The logo is drawn on a 32×32 pixel grid: an angular, straight-line blood-red "C" (octagonal
   chamfered outline, no curves) with flat bevel pixels on a dark pixel-dithered ground
