@@ -1,0 +1,868 @@
+/// Crimson — a GPU-accelerated, zero-GC terminal written in Blood.
+///
+/// Rendering is `pkg/ui`'s wgpu-native/Metal/D3D12 GPU pipeline (`ui.terminal.view_pane` emits
+/// direct `paint_rect`/`paint_text` runs with no per-cell retained nodes), emulation is `pkg/vt`'s
+/// pure-Blood VT500/xterm core, and PTY bytes arrive from a background reader thread that wakes
+/// the UI loop through `blood_ui_post_event`. The default theme is crimson ink on pure black.
+namespace crimson
+
+priv const CR_FONT_SIZE_PT: f32 = 13.5
+priv const CR_DEFAULT_COLS: u64 = 100u64
+priv const CR_DEFAULT_ROWS: u64 = 30u64
+priv const CR_DEFAULT_TITLE: str = "Crimson"
+priv const CR_EVENT_BUF_CAP: u64 = 128u64
+priv const CR_IME_BUF_CAP: u64 = 256u64
+priv const CR_MAX_WAIT_MS: u64 = 1000u64
+priv const CR_DEFAULT_SHELL: str = "/bin/sh"
+
+// ---------------------------------------------------------------------------
+// CLI
+// ---------------------------------------------------------------------------
+
+priv struct CrArgs {
+    cmd: Option<str> = .None,
+    dir: Option<str> = .None,
+    screenshot: Option<str> = .None,
+    demo: bool = false,
+    show_help: bool = false,
+    show_version: bool = false,
+    error: Option<str> = .None,
+}
+
+pub fn cr_usage() -> str {
+    "usage: crimson [options]\n\nA GPU-accelerated terminal written in Blood. Crimson text on black by default.\n\nOptions:\n  --cmd <command>    run a command instead of the default shell\n  --dir <path>       start in this working directory\n  --demo             print the Crimson showcase before the shell\n  --screenshot <png> render the showcase headlessly to a PNG and exit\n  -V, --version      print version and exit\n  -h, --help         print this help and exit\n"
+}
+
+pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
+    let a = CrArgs {}
+    let i: u64 = 0u64
+    let n: u64 = words.len()
+    while i < n {
+        let w: str = words[i]
+        if w == "-h" || w == "--help" {
+            a.show_help = true
+        } else if w == "-V" || w == "--version" {
+            a.show_version = true
+        } else if w == "--demo" {
+            a.demo = true
+        } else if w == "--cmd" {
+            if i + 1u64 < n {
+                i += 1u64
+                a.cmd = .Some(words[i].clone())
+            } else if a.error is .None {
+                a.error = .Some("--cmd needs a command")
+            }
+        } else if w == "--dir" {
+            if i + 1u64 < n {
+                i += 1u64
+                a.dir = .Some(words[i].clone())
+            } else if a.error is .None {
+                a.error = .Some("--dir needs a path")
+            }
+        } else if w == "--screenshot" {
+            if i + 1u64 < n {
+                i += 1u64
+                a.screenshot = .Some(words[i].clone())
+            } else if a.error is .None {
+                a.error = .Some("--screenshot needs a path")
+            }
+        } else if a.error is .None {
+            a.error = .Some(std.text.concat("unknown option: ", w))
+        }
+        i += 1u64
+    }
+    a
+}
+
+/// Strips C0/C1 control bytes (and Unicode line/paragraph separators) from a window title and
+/// caps it at 200 bytes on a UTF-8 boundary.
+pub fn cr_sanitize_title(raw: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(if raw.len() > 200u64 { 200u64 } else { raw.len() })
+    let i: u64 = 0u64
+    let n: u64 = raw.len()
+    while i < n && out.len() < 200u64 {
+        let b: u8 = raw.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 {
+            out.push_byte(32u8)
+            i += 1u64
+        } else if b < 0x80u8 {
+            out.push_byte(b)
+            i += 1u64
+        } else {
+            // Keep valid UTF-8 continuation bytes, replacing stray bytes with spaces.
+            let need: u64 = if (b & 0xE0u8) == 0xC0u8 { 2u64 } else if (b & 0xF0u8) == 0xE0u8 { 3u64 } else if (b & 0xF8u8) == 0xF0u8 { 4u64 } else { 1u64 }
+            if need == 1u64 || i + need > n || out.len() + need > 200u64 {
+                out.push_byte(32u8)
+                i += 1u64
+            } else {
+                out.push_bytes(raw[i..i + need])
+                i += need
+            }
+        }
+    }
+    out.into_str_lossy()
+}
+
+// ---------------------------------------------------------------------------
+// Window helpers
+// ---------------------------------------------------------------------------
+
+priv fn cr_write_out(s: str) -> bool needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(s)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn cr_write_err(s: str) needs { std.sys.Stdio } {
+    let _ = cr_write_out(s)
+}
+
+/// Diagnostics for `CRIMSON_TRACE=1`: event routing and PTY writes go to stdout.
+priv fn cr_trace(on: bool, msg: str) needs { std.sys.Stdio } {
+    if on {
+        let _ = cr_write_out(std.text.concat("[crimson] ", std.text.concat(msg, "\n")))
+    }
+}
+
+priv fn cr_ceil_u32(v: f32) -> u32 {
+    if !std.f32.is_finite(v) || v <= 0.0 { 1u32 } else { (v + 0.999).to_u32() }
+}
+
+priv fn cr_window_scale(sh: ui.Window, is_headless: bool) -> f32 needs { ui.WindowHost } {
+    if is_headless { return 2.0 }
+    let backing: f32 = match sh.window_display() {
+        .Some(dm) => if std.f32.is_finite(dm.scale) && dm.scale > 0.0 { dm.scale } else { 1.0 },
+        .None => 1.0,
+    }
+    let ui_s: f32 = sh.ui_scale()
+    let eff_ui: f32 = if std.f32.is_finite(ui_s) && ui_s > 0.0 { ui_s } else { 1.0 }
+    let total: f32 = backing * eff_ui
+    if std.f32.is_finite(total) && total > 0.0 { total } else { 1.0 }
+}
+
+priv fn cr_measure_metrics(sh: ui.Window, defaults: ui.terminal.CellMetrics, is_headless: bool) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
+    let scale_factor: f32 = cr_window_scale(sh, is_headless)
+    let sample_w: f32 = sh.measure_text("MMMMMMMMMM", CR_FONT_SIZE_PT, ui.FACE_MONO, "")
+    let cell_w: f32 = if std.f32.is_finite(sample_w) && sample_w >= 20.0 { sample_w / 10.0 } else { defaults.cell_w }
+    match sh.font_metrics(CR_FONT_SIZE_PT, ui.FACE_MONO) {
+        .Some(fm) => if fm.valid() {
+            let raw_h: f32 = fm.line_h()
+            let cell_h: f32 = if raw_h >= 8.0 { raw_h * 1.12 } else { defaults.cell_h }
+            ui.terminal.CellMetrics {
+                cell_w,
+                cell_h,
+                ascent: fm.ascent,
+                descent: fm.descent,
+                pad_x: defaults.pad_x,
+                pad_y: defaults.pad_y,
+                scale_factor,
+            }
+        } else {
+            ui.terminal.CellMetrics { cell_w, scale_factor, ..defaults }
+        },
+        .None => ui.terminal.CellMetrics { cell_w, scale_factor, ..defaults },
+    }
+}
+
+/// Binds bold, italic and bold-italic faces into the user font slots when the host finds them.
+priv fn cr_bind_faces(mut sh: ui.Window) -> (u8, u8, u8) needs { ui.WindowHost } {
+    let bold: u8 = ui.FACE_MONO
+    let italic: u8 = ui.FACE_MONO
+    let bold_italic: u8 = ui.FACE_MONO
+    if sh.font(ui.FACE_USER, "DejaVuSansMono-Bold", 0u8) || sh.font(ui.FACE_USER, "DejaVu Sans Mono", 3u8) {
+        bold = ui.FACE_USER
+    }
+    if sh.font(ui.FACE_USER + 1u8, "DejaVuSansMono-Oblique", 0u8) || sh.font(ui.FACE_USER + 1u8, "DejaVu Sans Mono", 0u8) {
+        italic = ui.FACE_USER + 1u8
+    }
+    if sh.font(ui.FACE_USER + 2u8, "DejaVuSansMono-BoldOblique", 0u8) {
+        bold_italic = ui.FACE_USER + 2u8
+    }
+    (bold, italic, bold_italic)
+}
+
+// ---------------------------------------------------------------------------
+// App state + draw
+// ---------------------------------------------------------------------------
+
+priv struct CrApp {
+    pane: ui.terminal.PaneState,
+    win_w: f32,
+    win_h: f32,
+}
+
+priv fn cr_draw(app: CrApp, mut v: ui.View<u8>) {
+    ui.terminal.view_pane(app.pane, mut v)
+}
+
+priv fn cr_on(mut _app: CrApp, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> {
+    cmds
+}
+
+/// Showcase text fed by `--demo` and `--screenshot`. Starts with the Crimson signature, then
+/// `ui.terminal.build_demo_sample()` for ANSI, Unicode, Kitty and text-attribute coverage.
+pub fn cr_demo_text() -> str {
+    let out: str = std.text.with_capacity(8192u64)
+    out.push("\x1b]2;Crimson — Blood terminal\x07")
+    out.push("\x1b[0m")
+    out.push("  ██████╗██████╗ ██╗███╗   ███╗███████╗ ██████╗ ███╗   ██╗\r\n")
+    out.push("  ██╔════╝██╔══██╗██║████╗ ████║██╔════╝██╔═══██╗████╗  ██║\r\n")
+    out.push("  ██║     ██████╔╝██║██╔████╔██║███████╗██║   ██║██╔██╗ ██║\r\n")
+    out.push("  ██║     ██╔══██╗██║██║╚██╔╝██║╚════██║██║   ██║██║╚██╗██║\r\n")
+    out.push("  ╚██████╗██║  ██║██║██║ ╚═╝ ██║███████║╚██████╔╝██║ ╚████║\r\n")
+    out.push("   ╚═════╝╚═╝  ╚═╝╚═╝╚═╝     ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═══╝\r\n")
+    out.push("  GPU-rendered · zero GC · written in Anomaly's Blood\r\n\r\n")
+    out.push("\x1b[1mTheme\x1b[0m  Crimson ink ")
+    out.push("\x1b[38;2;240;45;74m#F02D4A\x1b[0m on ")
+    out.push("\x1b[48;2;0;0;0;38;2;220;20;60m black #000000 \x1b[0m")
+    out.push("  cursor #DC143C\r\n")
+    out.push("\x1b[2m─ ANSI palette ─\x1b[0m\r\n  ")
+    let k: u64 = 0u64
+    while k < 16u64 {
+        out.push("\x1b[48;5;")
+        std.text.push_u64(mut out, k)
+        out.push("m  ")
+        k += 1u64
+    }
+    out.push("\x1b[0m\r\n  ")
+    k = 0u64
+    while k < 8u64 {
+        out.push("\x1b[38;5;")
+        std.text.push_u64(mut out, k + 8u64)
+        out.push("m● ")
+        k += 1u64
+    }
+    out.push("\x1b[0m\r\n\r\n")
+    out.push(ui.terminal.build_demo_sample())
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Pane actions ↔ session / window
+// ---------------------------------------------------------------------------
+
+priv fn cr_send_to_session(mut session: ui.terminal.LocalSession, bytes: [u8]) -> bool needs { pty.PtySys, std.os.Libc } {
+    try {
+        let _ = session.send(bytes)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn cr_resize_session(mut session: ui.terminal.LocalSession, size: vt.GridSize, pixels: Option<vt.PixelSize>) -> bool needs { pty.PtySys } {
+    try {
+        session.resize(size, pixels)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+priv fn cr_flush_session_tx(mut session: ui.terminal.LocalSession) needs { pty.PtySys, std.os.Libc } {
+    if session.has_pending_tx() {
+        try {
+            let _ = session.flush_tx()?
+        } catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+}
+
+/// Handles outbound `PaneAction`s while a session is alive. Returns true when the pane requested
+/// a clipboard paste (so the caller can immediately route the clipboard text back).
+priv fn cr_apply_actions(
+    mut actions: Vec<ui.terminal.PaneAction>,
+    mut session: ui.terminal.LocalSession,
+    sh: ui.Window,
+    now_ns: u64,
+    mut pane: ui.terminal.PaneState,
+    trace_on: bool,
+) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Stdio } {
+    if actions.len() == 0u64 { return false }
+    let drained: Vec<ui.terminal.PaneAction> = std.mem.replace(mut actions, Vec.new<ui.terminal.PaneAction>())
+    let want_paste = false
+    for act in move drained {
+        match move act {
+            .SendBytes(bytes) => {
+                let nbytes: u64 = bytes.len()
+                let ok_send: bool = cr_send_to_session(mut session, bytes.view_of())
+                cr_trace(trace_on, "SendBytes len=$nbytes ok=$ok_send")
+            }
+            .ResizePty { size, pixels } => {
+                let ok_resize: bool = cr_resize_session(mut session, size, pixels)
+                cr_trace(trace_on, "ResizePty ${size.cols}x${size.rows} ok=$ok_resize")
+            }
+            .CopyText(text) => {
+                let _ = sh.clipboard_write(text)
+            }
+            .RequestPaste => {
+                want_paste = true
+            }
+            .TitleChanged(raw) => {
+                let clean: str = cr_sanitize_title(raw)
+                if clean.len() > 0u64 {
+                    let _ = sh.set_title(clean)
+                }
+            }
+            .Bell => {
+                let _ = sh.haptic(ui.HAPTIC_GENERIC)
+            }
+            .OpenLink(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => {}
+        }
+    }
+    if want_paste {
+        if sh.clipboard_read() is .Some(clip) && clip.len() > 0u64 {
+            let follow: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+            pane.handle_input(ui.terminal.PaneInput.Paste(clip), now_ns, mut follow)
+            let _ = cr_apply_actions(mut follow, mut session, sh, now_ns, mut pane, trace_on)
+        }
+    }
+    want_paste
+}
+
+// ---------------------------------------------------------------------------
+// Event translation helpers
+// ---------------------------------------------------------------------------
+
+priv fn cr_read_ime(sh: ui.Window, kind: u32, mut scratch: buf<u8>) -> str needs { ui.WindowHost } {
+    if kind != ui.engine.EV_PREEDIT && kind != ui.engine.EV_COMMIT {
+        return ""
+    }
+    let got: u64 = {
+        let dst: [u8] = std.buf.slice_u8_mut(mut scratch, 0u64, CR_IME_BUF_CAP)
+        if kind == ui.engine.EV_PREEDIT { sh.ime_preedit(mut dst) } else { sh.ime_commit(mut dst) }
+    }
+    if got == 0u64 { return "" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(got)
+    let i: u64 = 0u64
+    while i < got {
+        out.push_byte(scratch.get(i))
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+priv fn cr_wait_ms(pane: ui.terminal.PaneState, now_ns: u64, busy: bool) -> u64 {
+    if busy { return 0u64 }
+    if pane.has_pending_snapshot() { return 0u64 }
+    let deadline: u64 = now_ns + CR_MAX_WAIT_MS * 1_000_000u64
+    match pane.next_tick_deadline_ns(now_ns) {
+        .Some(t) => if t < deadline { deadline = t },
+        .None => {}
+    }
+    match pane.next_animation_deadline_ns() {
+        .Some(t) => if t < deadline { deadline = t },
+        .None => {}
+    }
+    if deadline <= now_ns {
+        return 1u64
+    }
+    let delta: u64 = deadline - now_ns
+    let ms: u64 = (delta + 999_999u64) / 1_000_000u64
+    if ms < 1u64 { 1u64 } else if ms > CR_MAX_WAIT_MS { CR_MAX_WAIT_MS } else { ms }
+}
+
+priv fn cr_feed_notice(mut pane: ui.terminal.PaneState, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) {
+    pane.feed("\r\n\x1b[1;38;2;220;20;60m[crimson: shell exited — close the window or press Enter]\x1b[0m\r\n", now_ns, mut actions)
+}
+
+priv fn cr_dispatch_actions_without_session(
+    mut actions: Vec<ui.terminal.PaneAction>,
+    sh: ui.Window,
+    now_ns: u64,
+    mut pane: ui.terminal.PaneState,
+) needs { ui.WindowHost } {
+    if actions.len() == 0u64 { return }
+    let drained: Vec<ui.terminal.PaneAction> = std.mem.replace(mut actions, Vec.new<ui.terminal.PaneAction>())
+    let want_paste = false
+    for act in move drained {
+        match move act {
+            .CopyText(text) => { let _ = sh.clipboard_write(text) }
+            .TitleChanged(raw) => {
+                let clean: str = cr_sanitize_title(raw)
+                if clean.len() > 0u64 { let _ = sh.set_title(clean) }
+            }
+            .RequestPaste => { want_paste = true }
+            .Bell => { let _ = sh.haptic(ui.HAPTIC_GENERIC) }
+            .SendBytes(_) | .ResizePty { .. } | .OpenLink(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => {}
+        }
+    }
+    if want_paste {
+        if sh.clipboard_read() is .Some(clip) && clip.len() > 0u64 {
+            let follow: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+            pane.handle_input(ui.terminal.PaneInput.Paste(clip), now_ns, mut follow)
+            cr_dispatch_actions_without_session(mut follow, sh, now_ns, mut pane)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Headless screenshot mode
+// ---------------------------------------------------------------------------
+
+priv fn cr_run_headless(args: CrArgs, shot_path: str) -> u8
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+{
+    let defaults: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    let shot_cols: u64 = 100u64
+    let shot_rows: u64 = 48u64
+    let win_w: f32 = shot_cols.to_f32() * defaults.cell_w + defaults.pad_x * 2.0
+    let win_h: f32 = shot_rows.to_f32() * defaults.cell_h + defaults.pad_y * 2.0
+    let sh: ui.Window = ui.Window.open(win_w, win_h, CR_DEFAULT_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    if !sh.is_open() {
+        cr_write_err("crimson: failed to open headless window\n")
+        return 1u8
+    }
+    let metrics: ui.terminal.CellMetrics = cr_measure_metrics(sh, defaults, true)
+    let size: vt.GridSize = metrics.grid_for(win_w, win_h)
+    let pane: ui.terminal.PaneState = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, .Dark, 10_000u64, ui.terminal.HostPlatform.current())
+    pane.set_metrics(metrics, CR_FONT_SIZE_PT)
+    pane.set_custom_theme(crimson_theme(), .Dark)
+    pane.color_emoji_icons = sh.has_cap(ui.CAP_ICONS)
+    let now0: u64 = std.sys.Clock.now()
+    let actions0: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+    let text: str = cr_demo_text()
+    pane.feed(text, now0, mut actions0)
+    for act in move actions0 {
+        match move act {
+            .TitleChanged(raw) => {
+                let clean: str = cr_sanitize_title(raw)
+                if clean.len() > 0u64 { let _ = sh.set_title(clean) }
+            }
+            _ => {}
+        }
+    }
+    let tick_actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+    pane.tick(now0, mut tick_actions)
+    pane.flush_snapshot()
+    let app: CrApp = CrApp { pane: move pane, win_w, win_h }
+    let scene: ui.Scene<u8> = ui.Scene.open<u8>(512u64, win_w, win_h)
+    scene.prefer(.Instant)
+    let kind: ui.engine.FrameKind = scene.step_host_with(app, mut sh, cr_draw)
+    if !(kind is ui.engine.FrameKind.Idle) {
+        let _ = sh.present_offscreen(mut scene, kind, false)
+    }
+    let ok: bool = sh.screenshot(shot_path)
+    app.pane.release_gpu_media(mut sh)
+    scene.close()
+    sh.close()
+    if ok { 0u8 } else { 1u8 }
+}
+
+/// Runs `--cmd` in a real PTY, feeds the output through the same pipeline as the interactive
+/// terminal, settles, and captures one headless 2x PNG.
+priv fn cr_run_headless_session(args: CrArgs, shot_path: str) -> u8
+    needs { ui.WindowHost, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Stdio }
+{
+    let defaults: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    let win_w: f32 = 100.0 * defaults.cell_w + defaults.pad_x * 2.0
+    let win_h: f32 = 30.0 * defaults.cell_h + defaults.pad_y * 2.0
+    let sh: ui.Window = ui.Window.open(win_w, win_h, CR_DEFAULT_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
+    if !sh.is_open() {
+        cr_write_err("crimson: failed to open headless window\n")
+        return 1u8
+    }
+    let metrics: ui.terminal.CellMetrics = cr_measure_metrics(sh, defaults, true)
+    let size: vt.GridSize = metrics.grid_for(win_w, win_h)
+    let pane: ui.terminal.PaneState = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, .Dark, 10_000u64, ui.terminal.HostPlatform.current())
+    pane.set_metrics(metrics, CR_FONT_SIZE_PT)
+    pane.set_custom_theme(crimson_theme(), .Dark)
+    pane.color_emoji_icons = sh.has_cap(ui.CAP_ICONS)
+    let (bold_face, italic_face, bold_italic_face) = cr_bind_faces(mut sh)
+    pane.bold_face = bold_face
+    pane.italic_face = italic_face
+    pane.bold_italic_face = bold_italic_face
+    let opened: Option<ui.terminal.LocalSession> = cr_open_session(args, pane.term.size())
+    let .Some(session) = move opened else {
+        cr_write_err("crimson: failed to start command\n")
+        sh.close()
+        return 1u8
+    }
+    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65_536u64)
+    let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+    let start_ns: u64 = std.sys.Clock.now()
+    let last_rx_ns: u64 = start_ns
+    let saw_output: bool = false
+    let eof: bool = false
+    let running: bool = true
+    while running {
+        let now: u64 = std.sys.Clock.now()
+        if now >= start_ns && (now - start_ns) >= 3_000_000_000u64 {
+            break
+        }
+        let reads: u64 = 0u64
+        if !eof {
+            loop {
+                let st: ui.terminal.PollRead = try {
+                    session.poll_read(mut rx)?
+                } catch {
+                    std.sys.IoError { .. } => ui.terminal.PollRead.Eof,
+                }
+                match st {
+                    .Ready(_) => {
+                        reads += 1u64
+                        if reads >= 16u64 { break }
+                    }
+                    .Pending => break,
+                    .Eof => { eof = true; break }
+                }
+            }
+        }
+        if rx.len() > 0u64 {
+            pane.feed_local_deferred(rx.view_of(), now, ui.terminal.KittyTransferLimits.local_with_tmpdir(std.sys.Env.var("TMPDIR")), mut actions)
+            rx.clear()
+            pane.flush_snapshot()
+            saw_output = true
+            last_rx_ns = now
+        }
+        pane.tick(now, mut actions)
+        let _ = cr_apply_actions(mut actions, mut session, sh, now, mut pane, false)
+        cr_flush_session_tx(mut session)
+        if eof {
+            break
+        }
+        if saw_output && now >= last_rx_ns && (now - last_rx_ns) >= 180_000_000u64 {
+            break
+        }
+        std.sys.Clock.sleep(std.time.millis(3i64))
+    }
+    let tail_now: u64 = std.sys.Clock.now()
+    pane.tick(tail_now, mut actions)
+    pane.flush_snapshot()
+    let app: CrApp = CrApp { pane: move pane, win_w, win_h }
+    let scene: ui.Scene<u8> = ui.Scene.open<u8>(512u64, win_w, win_h)
+    scene.prefer(.Instant)
+    let kind: ui.engine.FrameKind = scene.step_host_with(app, mut sh, cr_draw)
+    if !(kind is ui.engine.FrameKind.Idle) {
+        let _ = sh.present_offscreen(mut scene, kind, false)
+    }
+    let ok: bool = sh.screenshot(shot_path)
+    app.pane.release_gpu_media(mut sh)
+    scene.close()
+    sh.close()
+    let _ = session.kill_and_close()
+    if ok { 0u8 } else { 1u8 }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive mode
+// ---------------------------------------------------------------------------
+
+priv fn cr_open_session(args: CrArgs, size: vt.GridSize) -> Option<ui.terminal.LocalSession>
+    needs { pty.PtySys, std.os.Libc, std.sys.Env }
+{
+    let cwd: str = args.dir ?? ""
+    let shell: str = std.sys.Env.var("SHELL") ?? CR_DEFAULT_SHELL
+    let opened: Option<ui.terminal.LocalSession> = if args.cmd is .Some(cmd_text) {
+        try {
+            .Some(ui.terminal.LocalSession.spawn(CR_DEFAULT_SHELL, ["-c", cmd_text.clone()], cwd, size, .None)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+    } else {
+        try {
+            .Some(ui.terminal.LocalSession.spawn(shell, [], cwd, size, .None)?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+    }
+    opened
+}
+
+priv fn cr_run_interactive(args: CrArgs) -> u8
+    needs {
+        ui.WindowHost, pty.PtySys, ui.terminal.KittyTransferSys, CrHostPostSys,
+        std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Process,
+        std.sys.Stdio,
+    }
+{
+    let platform: ui.terminal.HostPlatform = ui.terminal.HostPlatform.current()
+    let defaults: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
+    let win_w0: f32 = CR_DEFAULT_COLS.to_f32() * defaults.cell_w + defaults.pad_x * 2.0
+    let win_h0: f32 = CR_DEFAULT_ROWS.to_f32() * defaults.cell_h + defaults.pad_y * 2.0
+    let surface_mode: ui.SurfaceMode = ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: 240.0, min_h_pt: 140.0 }
+    let sh: ui.Window = ui.Window.open(win_w0, win_h0, CR_DEFAULT_TITLE, ui.tokens.Theme.Dark, surface_mode)
+    if !sh.is_open() {
+        cr_write_err("crimson: failed to open window\n")
+        return 1u8
+    }
+    let metrics: ui.terminal.CellMetrics = cr_measure_metrics(sh, defaults, false)
+    let (bold_face, italic_face, bold_italic_face) = cr_bind_faces(mut sh)
+    let want_w: u32 = cr_ceil_u32(CR_DEFAULT_COLS.to_f32() * metrics.cell_w + metrics.pad_x * 2.0)
+    let want_h: u32 = cr_ceil_u32(CR_DEFAULT_ROWS.to_f32() * metrics.cell_h + metrics.pad_y * 2.0)
+    sh.set_logical_size(want_w, want_h)
+    let win_w: f32 = want_w.to_f32()
+    let win_h: f32 = want_h.to_f32()
+    let initial_size: vt.GridSize = metrics.grid_for(win_w, win_h)
+    let pane: ui.terminal.PaneState = ui.terminal.PaneState.with_scrollback(initial_size.rows, initial_size.cols, .Dark, 10_000u64, platform)
+    pane.set_metrics(metrics, CR_FONT_SIZE_PT)
+    pane.set_custom_theme(crimson_theme(), .Dark)
+    pane.bold_face = bold_face
+    pane.italic_face = italic_face
+    pane.bold_italic_face = bold_italic_face
+    pane.color_emoji_icons = sh.has_cap(ui.CAP_ICONS)
+
+    let now0: u64 = std.sys.Clock.now()
+    let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
+    if args.demo {
+        pane.feed(cr_demo_text(), now0, mut actions)
+    }
+    let opened: Option<ui.terminal.LocalSession> = cr_open_session(args, pane.term.size())
+    let .Some(session) = move opened else {
+        cr_write_err("crimson: failed to start shell\n")
+        sh.close()
+        return 1u8
+    }
+    let session = move session
+    let _ = cr_apply_actions(mut actions, mut session, sh, now0, mut pane, false)
+    cr_flush_session_tx(mut session)
+
+    sh.set_visible(true)
+
+    let kitty_limits: ui.terminal.KittyTransferLimits = ui.terminal.KittyTransferLimits.local_with_tmpdir(std.sys.Env.var("TMPDIR"))
+    let trace_on: bool = std.sys.Env.var("CRIMSON_TRACE") is .Some(_)
+    let ch: std.sync.Channel<Vec<u8>> = std.sync.Channel.unbounded<Vec<u8>>()
+    let sink: std.sync.Sink<Vec<u8>> = ch.sink()
+    let stop: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.new_atomic<u32>(0u32)
+    let pty_fd: i32 = match session.wait_handle().as_raw_fd() {
+        .Some(fd) => fd,
+        .None => -1i32,
+    }
+    let host_handle: u64 = sh.host_handle()
+
+    let app: CrApp = CrApp { pane: move pane, win_w, win_h }
+    let scene: ui.Scene<u8> = ui.Scene.open<u8>(512u64, win_w, win_h)
+    scene.prefer(.Instant)
+    cr_trace(trace_on, "window open ${win_w}x${win_h} host=$host_handle")
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(CR_EVENT_BUF_CAP, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
+    let ime_buf: buf<u8> = std.buf.filled<u8>(CR_IME_BUF_CAP, 0u8)
+    let tracker: ui.terminal.InputTracker = ui.terminal.InputTracker.new()
+
+    scope {
+        let worker = fork {
+            cr_pty_reader(pty_fd, host_handle, sink.share(), stop.share())
+        }
+        let open = true
+        let exited = false
+        let first_frame = true
+        let ptr_x: f32 = 0.0
+        let ptr_y: f32 = 0.0
+        let last_cursor: ui.PointerCursor = ui.PointerCursor.Default
+
+        while open {
+            let now: u64 = std.sys.Clock.now()
+            // 1. Drain every PTY chunk queued by the reader thread, feeding without publishing
+            //    until the whole burst is in, then publish one snapshot.
+            let got_data = false
+            let closed = false
+            if !exited {
+                loop {
+                    match ch.try_recv() {
+                        .Ok(chunk) => {
+                            if chunk.len() == 0u64 {
+                                exited = true
+                                break
+                            }
+                            app.pane.feed_local_deferred(chunk.view_of(), now, kitty_limits, mut actions)
+                            got_data = true
+                        }
+                        .Err(.Empty) => break,
+                        .Err(.Closed) => {
+                            closed = true
+                            break
+                        }
+                    }
+                }
+            }
+            if (closed || (!got_data && exited)) && !exited {
+                cr_feed_notice(mut app.pane, now, mut actions)
+            }
+            if got_data {
+                app.pane.flush_snapshot()
+                if trace_on {
+                    let dump: str = ""
+                    let dr: u64 = 0u64
+                    while dr < 4u64 && dr < app.pane.term.rows() {
+                        dump.push(" | r$dr=[")
+                        dump.push(app.pane.term.row_text(dr).trim())
+                        dump.push("]")
+                        dr += 1u64
+                    }
+                    cr_trace(true, std.text.concat("pty batch published;", dump))
+                }
+            }
+            app.pane.tick(now, mut actions)
+            let _ = cr_apply_actions(mut actions, mut session, sh, now, mut app.pane, trace_on)
+            cr_flush_session_tx(mut session)
+            if trace_on && got_data {
+                cr_trace(true, "snap rows=${app.pane.snap.rows.len()} dirty=${app.pane.snap.dirty} pane_dirty=${app.pane.dirty} pending=${app.pane.has_pending_snapshot()} sync_hold=${app.pane.sync_hold_since_ns.is_some()} term_sync=${app.pane.term.modes().sync_output}")
+            }
+
+            // 2. Publish a GPU frame when the pane is dirty. `Scene` memoizes its view, so an
+            //    external mutation (PTY feed, tick, input) must invalidate it before stepping.
+            let pending_media: bool = app.pane.has_pending_media_sync()
+            if pending_media {
+                app.pane.sync_gpu_media(mut sh)
+            }
+            let need_draw: bool = app.pane.dirty || first_frame
+            if need_draw {
+                app.pane.dirty = false
+                first_frame = false
+                scene.invalidate()
+                let kind: ui.engine.FrameKind = scene.step_host_with(app, mut sh, cr_draw)
+                if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() {
+                    let rc: u64 = sh.present(mut scene, kind, scene.wants_frame())
+                    if trace_on {
+                        cr_trace(true, "present rc=$rc snap_rows=${app.pane.snap.rows.len()}")
+                    }
+                }
+                let cur: ui.PointerCursor = if app.pane.hover is .Some(_) { ui.PointerCursor.Pointer } else { ui.PointerCursor.Text }
+                if cur != last_cursor {
+                    last_cursor = cur
+                    let _ = sh.set_cursor(cur)
+                }
+            } else if sh.has_pending_submit() {
+                let kind: ui.engine.FrameKind = scene.step_host_with(app, mut sh, cr_draw)
+                let _ = sh.present(mut scene, kind, scene.wants_frame())
+            }
+
+            // 3. Sleep until host input, the PTY wake, or the next pane deadline.
+            let busy: bool = got_data || app.pane.dirty || first_frame || sh.has_pending_submit() || app.pane.has_pending_media_sync()
+            let wait_ms: u64 = cr_wait_ms(app.pane, std.sys.Clock.now(), busy)
+            let count: u64 = {
+                let dst: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, CR_EVENT_BUF_CAP)
+                sh.poll(wait_ms, mut dst)
+            }
+            if trace_on && count > 0u64 { cr_trace(trace_on, "poll wait=$wait_ms -> $count events") }
+
+            // 4. Route host events into the pane.
+            let i: u64 = 0u64
+            while i < count && open {
+                let ev: ui.engine.HostEvent = ev_buf.get(i)
+                i += 1u64
+                if ev.kind == CR_EV_PTY_WAKE {
+                    continue
+                }
+                cr_trace(trace_on, "ev kind=${ev.kind} mods=${ev.mods} a=${ev.a} b=${ev.b}")
+                if ev.kind == ui.engine.EV_QUIT {
+                    open = false
+                    break
+                }
+                let ev_now: u64 = std.sys.Clock.now()
+                if exited && ev.kind == ui.engine.EV_KEY && (ev.a == ui.engine.HOST_KEY_ENTER || ev.a == ui.engine.HOST_KEY_ESCAPE) {
+                    open = false
+                    break
+                }
+                if ev.kind == ui.engine.EV_RESIZE {
+                    let w: f32 = ev.a.to_f32() / 16.0
+                    let h: f32 = ev.b.to_f32() / 16.0
+                    if w > 0.0 && h > 0.0 {
+                        app.win_w = w
+                        app.win_h = h
+                        app.pane.dirty = true
+                        let next_scale: f32 = cr_window_scale(sh, false)
+                        if next_scale != app.pane.metrics.scale_factor {
+                            app.pane.set_metrics(ui.terminal.CellMetrics { scale_factor: next_scale, ..app.pane.metrics }, CR_FONT_SIZE_PT)
+                        }
+                        scene.input_with(mut app, ui.Input.Resize { width: w, height: h }, cr_draw, cr_on)
+                    }
+                } else if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_UP {
+                    ptr_x = ev.a.to_f32() / 16.0
+                    ptr_y = ev.b.to_f32() / 16.0
+                }
+                let ime_text: str = cr_read_ime(sh, ev.kind, mut ime_buf)
+                let input_ctx: ui.terminal.InputContext = ui.terminal.InputContext {
+                    overlay_open: !(app.pane.overlay is ui.terminal.Overlay.None),
+                    has_selection: app.pane.selection is .Some(_),
+                    platform,
+                }
+                let pane_ev: ui.engine.HostEvent = ui.engine.HostEvent { t_ns: ev_now, ..ev }
+                let maybe_input: Option<ui.terminal.PaneInput> = ui.terminal.translate_host_event(pane_ev, app.pane.metrics, app.pane.term.size(), ptr_x, ptr_y, input_ctx, ime_text, mut tracker)
+                if maybe_input is .Some(inp) {
+                    app.pane.handle_input(inp, ev_now, mut actions)
+                    cr_trace(trace_on, "pane actions=${actions.len()}")
+                    let _ = cr_apply_actions(mut actions, mut session, sh, ev_now, mut app.pane, trace_on)
+                    cr_flush_session_tx(mut session)
+                } else {
+                    cr_trace(trace_on, "event ignored by translate_host_event")
+                }
+            }
+        }
+
+        // 5. Shut down: stop the reader, close the PTY (which unblocks its poll), then let the
+        //    enclosing scope join the worker.
+        stop.with(|a: std.sync.Atomic<u32>| -> () { a.store(1u32, std.sync.Ordering.Release) })
+        let _ = session.kill_and_close()
+        std.tasks.Task.join_ok(move worker)
+    }
+
+    app.pane.release_gpu_media(mut sh)
+    std.sync.Sink.release<Vec<u8>>(move sink)
+    std.sync.Channel.release<Vec<u8>>(move ch)
+    std.sync.Shared.release_atomic<u32>(move stop)
+    scene.close()
+    sh.close()
+    0u8
+}
+
+// ---------------------------------------------------------------------------
+// Entry point
+// ---------------------------------------------------------------------------
+
+priv fn cr_run(args: CrArgs) -> u8
+    needs {
+        ui.WindowHost, pty.PtySys, ui.terminal.KittyTransferSys, CrHostPostSys,
+        std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Process,
+        std.sys.Stdio,
+    }
+{
+    if args.error is .Some(msg) {
+        cr_write_err(std.text.concat("crimson: ", std.text.concat(msg, "\n")))
+        cr_write_err(cr_usage())
+        return 2u8
+    }
+    if args.show_help {
+        let _ = cr_write_out(cr_usage())
+        return 0u8
+    }
+    if args.show_version {
+        let _ = cr_write_out(std.text.concat(crimson_tagline(), "\n"))
+        return 0u8
+    }
+    if args.screenshot is .Some(path) {
+        if args.cmd is .Some(_) {
+            return cr_run_headless_session(args, path)
+        }
+        return cr_run_headless(args, path)
+    }
+    cr_run_interactive(args)
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.FsSys,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.os.Libc,
+        pty.PtySys,
+        ui.terminal.KittyTransferSys,
+        ui.WindowHost,
+        CrHostPostSys,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        cr_run(cr_parse_args(std.os.args()))
+    }
+}

@@ -1,0 +1,73 @@
+namespace crimson
+
+test "crimson theme is crimson ink on a pure black ground" {
+    let t = crimson_theme()
+    assert t.bg == GROUND
+    assert t.bg.r == 0u8 && t.bg.g == 0u8 && t.bg.b == 0u8
+    assert t.fg == INK
+    assert t.fg.r > t.fg.g && t.fg.r > t.fg.b
+    // The cursor and ANSI red are the canonical CSS crimson, #DC143C.
+    assert t.cursor == CRIMSON
+    assert t.cursor.r == 220u8 && t.cursor.g == 20u8 && t.cursor.b == 60u8
+    assert t.cursor_text == GROUND
+    assert t.ansi[1u64] == CRIMSON
+    assert t.ansi[1u64] != t.ansi[9u64]
+    assert t.selection_alpha > 0.0 && t.selection_alpha < 1.0
+    assert t.link_color.r > t.link_color.g
+}
+
+test "crimson tagline carries the Blood identity" {
+    let s = crimson_tagline()
+    assert s.starts_with("crimson ")
+    assert s.contains("Blood")
+    assert s.contains("zero GC")
+}
+
+test "parse args handles help, version, cmd, dir, demo and screenshot" {
+    let a = cr_parse_args(["--help"].to_vec())
+    assert a.show_help
+    let b = cr_parse_args(["-V"].to_vec())
+    assert b.show_version
+    let c = cr_parse_args(["--demo", "--cmd", "ls -la", "--dir", "/tmp", "--screenshot", "/tmp/x.png"].to_vec())
+    assert c.demo
+    assert c.cmd == .Some("ls -la")
+    assert c.dir == .Some("/tmp")
+    assert c.screenshot == .Some("/tmp/x.png")
+    assert c.error is .None
+}
+
+test "parse args reports missing values and unknown options" {
+    let a = cr_parse_args(["--cmd"].to_vec())
+    assert a.error is .Some(_)
+    let b = cr_parse_args(["--dir"].to_vec())
+    assert b.error is .Some(_)
+    let c = cr_parse_args(["--screenshot"].to_vec())
+    assert c.error is .Some(_)
+    let d = cr_parse_args(["--bogus"].to_vec())
+    assert d.error is .Some(_)
+}
+
+test "sanitize title strips control bytes and caps at a UTF-8 boundary" {
+    let clean = cr_sanitize_title("hi\x1b]0;evil\x07there")
+    assert clean == "hi ]0;evil there"
+    let long: str = std.text.with_capacity(400u64)
+    let i: u64 = 0u64
+    while i < 300u64 {
+        long.push("é")
+        i += 1u64
+    }
+    let capped = cr_sanitize_title(long)
+    assert capped.len() <= 200u64
+    assert capped.len() % 2u64 == 0u64
+}
+
+test "demo text carries the Crimson signature and the terminal showcase" {
+    let demo = cr_demo_text()
+    assert demo.len() > 4096u64
+    assert demo.contains("Crimson ink")
+    assert demo.contains("#DC143C")
+    assert demo.contains("GPU-rendered")
+    assert demo.contains("Blood Terminal")
+    let plain = cr_sanitize_title(demo)
+    assert plain.len() <= 200u64
+}

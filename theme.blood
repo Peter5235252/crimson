@@ -1,0 +1,54 @@
+/// The default Crimson palette: crimson ink on pure black, with a red-shifted ANSI table so
+/// colour output stays legible while the whole terminal reads as Blood.
+namespace crimson
+
+/// Classic CSS crimson, `#DC143C`. Used for the cursor and ANSI red.
+pub const CRIMSON: ui.terminal.Srgb = ui.terminal.Srgb { r: 220u8, g: 20u8, b: 60u8 }
+
+/// Pure black ground.
+pub const GROUND: ui.terminal.Srgb = ui.terminal.Srgb { r: 0u8, g: 0u8, b: 0u8 }
+
+/// Bright crimson ink for default text: `#F02D4A`, 5.2:1 contrast on black.
+pub const INK: ui.terminal.Srgb = ui.terminal.Srgb { r: 240u8, g: 45u8, b: 74u8 }
+
+priv fn srgb(r: u8, g: u8, b: u8) -> ui.terminal.Srgb {
+    ui.terminal.Srgb { r, g, b }
+}
+
+/// The Crimson theme: crimson text on a black ground.
+pub fn crimson_theme() -> ui.terminal.Theme {
+    ui.terminal.Theme {
+        fg: INK,
+        bg: GROUND,
+        cursor: CRIMSON,
+        cursor_text: GROUND,
+        selection_bg: srgb(122u8, 16u8, 40u8),
+        selection_alpha: 0.62,
+        match_bg: srgb(74u8, 22u8, 34u8),
+        active_match_bg: srgb(196u8, 36u8, 62u8),
+        link_color: srgb(255u8, 112u8, 134u8),
+        ansi: [
+            srgb(18u8, 8u8, 10u8),     // 0  black (warm)
+            srgb(220u8, 20u8, 60u8),   // 1  red — crimson
+            srgb(122u8, 150u8, 112u8), // 2  green — sage
+            srgb(218u8, 165u8, 75u8),  // 3  yellow — amber
+            srgb(110u8, 140u8, 180u8), // 4  blue — steel
+            srgb(178u8, 108u8, 148u8), // 5  magenta — dusty rose
+            srgb(95u8, 160u8, 165u8),  // 6  cyan — teal
+            srgb(216u8, 190u8, 196u8), // 7  white — pale rose
+            srgb(104u8, 72u8, 80u8),   // 8  bright black
+            srgb(255u8, 72u8, 98u8),   // 9  bright red — crimson glow
+            srgb(154u8, 190u8, 140u8), // 10 bright green
+            srgb(240u8, 200u8, 110u8), // 11 bright yellow
+            srgb(140u8, 175u8, 220u8), // 12 bright blue
+            srgb(214u8, 150u8, 184u8), // 13 bright magenta
+            srgb(125u8, 200u8, 205u8), // 14 bright cyan
+            srgb(255u8, 235u8, 238u8), // 15 bright white — near white rose
+        ],
+    }
+}
+
+/// One-line identity for `--version` and the demo banner.
+pub fn crimson_tagline() -> str {
+    "crimson 0.1.0 — written in Anomaly's Blood · zero GC · GPU-rendered"
+}
