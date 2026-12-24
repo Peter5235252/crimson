@@ -1,19 +1,62 @@
-/// Crimson — a GPU-accelerated, zero-GC terminal written in Blood.
+/// Crimson — a GPU-accelerated, zero-GC terminal written in Blood (Anomaly's systems language).
 ///
-/// Rendering is `pkg/ui`'s wgpu-native/Metal/D3D12 GPU pipeline (`ui.terminal.view_pane` emits
-/// direct `paint_rect`/`paint_text` runs with no per-cell retained nodes), emulation is `pkg/vt`'s
-/// pure-Blood VT500/xterm core, and PTY bytes arrive from a background reader thread that wakes
-/// the UI loop through `blood_ui_post_event`. The default theme is crimson ink on pure black.
+/// Rendering is platform-native: Vulkan on Linux, Metal on macOS, D3D12 on Windows (native/).
+/// No WebGPU, no wgpu-native. Emulation is pkg/vt (pure-Blood VT500/xterm); PTY is pkg/pty.
+/// The default theme is crimson ink on pure black.
 namespace crimson
 
-priv const CR_FONT_SIZE_PT: f32 = 13.5
+priv const CR_VERSION: str = "0.2.0"
+priv const CR_FONT_PX: u32 = 17u32
 priv const CR_DEFAULT_COLS: u64 = 100u64
 priv const CR_DEFAULT_ROWS: u64 = 30u64
+priv const CR_PAD_X: u32 = 8u32
+priv const CR_PAD_Y: u32 = 8u32
 priv const CR_DEFAULT_TITLE: str = "Crimson"
-priv const CR_EVENT_BUF_CAP: u64 = 128u64
-priv const CR_IME_BUF_CAP: u64 = 256u64
-priv const CR_MAX_WAIT_MS: u64 = 1000u64
 priv const CR_DEFAULT_SHELL: str = "/bin/sh"
+priv const CR_EVENT_SLOTS: u64 = 64u64
+priv const CR_EVENT_WORDS: u64 = 10u64
+priv const CR_FRAME_MIN_NS: u64 = 6_000_000u64
+priv const CR_BLINK_NS: u64 = 530_000_000u64
+priv const CR_MAX_WAIT_MS: u64 = 1000u64
+
+// Cell flags (must match native/cr_host.c).
+priv const CR_F_BOLD: u32 = 1u32
+priv const CR_F_ITALIC: u32 = 2u32
+priv const CR_F_UNDERLINE: u32 = 4u32
+priv const CR_F_STRIKE: u32 = 8u32
+priv const CR_F_OVERLINE: u32 = 16u32
+priv const CR_F_HIDE: u32 = 32u32
+priv const CR_F_WIDE: u32 = 64u32
+priv const CR_F_CURSOR_BAR: u32 = 128u32
+priv const CR_F_CURSOR_UNDERLINE: u32 = 256u32
+priv const CR_F_UNDERLINE2: u32 = 512u32
+
+// Event kinds (must match native/cr_host.c).
+priv const CR_EV_QUIT: u32 = 1u32
+priv const CR_EV_RESIZE: u32 = 2u32
+priv const CR_EV_KEYDOWN: u32 = 3u32
+priv const CR_EV_KEYUP: u32 = 4u32
+priv const CR_EV_TEXT: u32 = 5u32
+priv const CR_EV_MOUSEMOVE: u32 = 6u32
+priv const CR_EV_MOUSEDOWN: u32 = 7u32
+priv const CR_EV_MOUSEUP: u32 = 8u32
+priv const CR_EV_WHEEL: u32 = 9u32
+priv const CR_EV_FOCUS: u32 = 10u32
+
+// Native host ABI (native/cr_host.c + native/cr_gpu_{vulkan,metal,d3d12}).
+extern service CrNative {
+    fn init(font_px: u32, mut metrics: [u32]) -> u64 = "cr_init";
+    fn open(title: [u8], w: u32, h: u32, hidden: u64) -> u64 = "cr_open";
+    fn open_capture(w: u32, h: u32) -> u64 = "cr_open_capture";
+    fn render(cells: [u32], cols: u64, rows: u64, cell_w: u32, cell_h: u32, pad_x: u32, pad_y: u32, bg: u32, cursor: u32) -> u64 = "cr_render";
+    fn save_png(path: [u8]) -> u64 = "cr_save_png";
+    fn wait_events(mut out: [u32], timeout_ms: u32) -> u64 = "cr_wait_events";
+    fn set_title(title: [u8]) = "cr_set_title";
+    fn clipboard_get(mut out: [u8]) -> u64 = "cr_clipboard_get";
+    fn clipboard_set(text: [u8]) = "cr_clipboard_set";
+    fn gpu_info(mut out: [u8]) -> u64 = "cr_gpu_info";
+    fn close() = "cr_close";
+}
 
 // ---------------------------------------------------------------------------
 // CLI
@@ -30,7 +73,7 @@ priv struct CrArgs {
 }
 
 pub fn cr_usage() -> str {
-    "usage: crimson [options]\n\nA GPU-accelerated terminal written in Blood. Crimson text on black by default.\n\nOptions:\n  --cmd <command>    run a command instead of the default shell\n  --dir <path>       start in this working directory\n  --demo             print the Crimson showcase before the shell\n  --screenshot <png> render the showcase headlessly to a PNG and exit\n  -V, --version      print version and exit\n  -h, --help         print this help and exit\n"
+    "usage: crimson [options]\n\nA GPU-accelerated terminal written in Blood. Native Vulkan on Linux, Metal on macOS, D3D12 on Windows. Crimson text on black by default.\n\nOptions:\n  --cmd <command>    run a command instead of the default shell\n  --dir <path>       start in this working directory\n  --demo             print the Crimson showcase before the shell\n  --screenshot <png> render the showcase headlessly to a 2x PNG and exit\n  -V, --version      print version and exit\n  -h, --help         print this help and exit\n"
 }
 
 pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
@@ -74,8 +117,7 @@ pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
     a
 }
 
-/// Strips C0/C1 control bytes (and Unicode line/paragraph separators) from a window title and
-/// caps it at 200 bytes on a UTF-8 boundary.
+/// Strips C0/C1 controls from a window title and caps it at 200 bytes on a UTF-8 boundary.
 pub fn cr_sanitize_title(raw: str) -> str {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(if raw.len() > 200u64 { 200u64 } else { raw.len() })
     let i: u64 = 0u64
@@ -89,7 +131,6 @@ pub fn cr_sanitize_title(raw: str) -> str {
             out.push_byte(b)
             i += 1u64
         } else {
-            // Keep valid UTF-8 continuation bytes, replacing stray bytes with spaces.
             let need: u64 = if (b & 0xE0u8) == 0xC0u8 { 2u64 } else if (b & 0xF0u8) == 0xE0u8 { 3u64 } else if (b & 0xF8u8) == 0xF0u8 { 4u64 } else { 1u64 }
             if need == 1u64 || i + need > n || out.len() + need > 200u64 {
                 out.push_byte(32u8)
@@ -102,10 +143,6 @@ pub fn cr_sanitize_title(raw: str) -> str {
     }
     out.into_str_lossy()
 }
-
-// ---------------------------------------------------------------------------
-// Window helpers
-// ---------------------------------------------------------------------------
 
 priv fn cr_write_out(s: str) -> bool needs { std.sys.Stdio } {
     try {
@@ -120,92 +157,17 @@ priv fn cr_write_err(s: str) needs { std.sys.Stdio } {
     let _ = cr_write_out(s)
 }
 
-/// Diagnostics for `CRIMSON_TRACE=1`: event routing and PTY writes go to stdout.
-priv fn cr_trace(on: bool, msg: str) needs { std.sys.Stdio } {
-    if on {
-        let _ = cr_write_out(std.text.concat("[crimson] ", std.text.concat(msg, "\n")))
-    }
-}
-
-priv fn cr_ceil_u32(v: f32) -> u32 {
-    if !std.f32.is_finite(v) || v <= 0.0 { 1u32 } else { (v + 0.999).to_u32() }
-}
-
-priv fn cr_window_scale(sh: ui.Window, is_headless: bool) -> f32 needs { ui.WindowHost } {
-    if is_headless { return 2.0 }
-    let backing: f32 = match sh.window_display() {
-        .Some(dm) => if std.f32.is_finite(dm.scale) && dm.scale > 0.0 { dm.scale } else { 1.0 },
-        .None => 1.0,
-    }
-    let ui_s: f32 = sh.ui_scale()
-    let eff_ui: f32 = if std.f32.is_finite(ui_s) && ui_s > 0.0 { ui_s } else { 1.0 }
-    let total: f32 = backing * eff_ui
-    if std.f32.is_finite(total) && total > 0.0 { total } else { 1.0 }
-}
-
-priv fn cr_measure_metrics(sh: ui.Window, defaults: ui.terminal.CellMetrics, is_headless: bool) -> ui.terminal.CellMetrics needs { ui.WindowHost } {
-    let scale_factor: f32 = cr_window_scale(sh, is_headless)
-    let sample_w: f32 = sh.measure_text("MMMMMMMMMM", CR_FONT_SIZE_PT, ui.FACE_MONO, "")
-    let cell_w: f32 = if std.f32.is_finite(sample_w) && sample_w >= 20.0 { sample_w / 10.0 } else { defaults.cell_w }
-    match sh.font_metrics(CR_FONT_SIZE_PT, ui.FACE_MONO) {
-        .Some(fm) => if fm.valid() {
-            let raw_h: f32 = fm.line_h()
-            let cell_h: f32 = if raw_h >= 8.0 { raw_h * 1.12 } else { defaults.cell_h }
-            ui.terminal.CellMetrics {
-                cell_w,
-                cell_h,
-                ascent: fm.ascent,
-                descent: fm.descent,
-                pad_x: defaults.pad_x,
-                pad_y: defaults.pad_y,
-                scale_factor,
-            }
-        } else {
-            ui.terminal.CellMetrics { cell_w, scale_factor, ..defaults }
-        },
-        .None => ui.terminal.CellMetrics { cell_w, scale_factor, ..defaults },
-    }
-}
-
-/// Binds bold, italic and bold-italic faces into the user font slots when the host finds them.
-priv fn cr_bind_faces(mut sh: ui.Window) -> (u8, u8, u8) needs { ui.WindowHost } {
-    let bold: u8 = ui.FACE_MONO
-    let italic: u8 = ui.FACE_MONO
-    let bold_italic: u8 = ui.FACE_MONO
-    if sh.font(ui.FACE_USER, "DejaVuSansMono-Bold", 0u8) || sh.font(ui.FACE_USER, "DejaVu Sans Mono", 3u8) {
-        bold = ui.FACE_USER
-    }
-    if sh.font(ui.FACE_USER + 1u8, "DejaVuSansMono-Oblique", 0u8) || sh.font(ui.FACE_USER + 1u8, "DejaVu Sans Mono", 0u8) {
-        italic = ui.FACE_USER + 1u8
-    }
-    if sh.font(ui.FACE_USER + 2u8, "DejaVuSansMono-BoldOblique", 0u8) {
-        bold_italic = ui.FACE_USER + 2u8
-    }
-    (bold, italic, bold_italic)
+/// Diagnostics for `CRIMSON_TRACE=1`. Callers guard string building with `if trace_on`.
+priv fn cr_trace(msg: str) needs { std.sys.Stdio } {
+    let _ = cr_write_out(std.text.concat("[crimson] ", std.text.concat(msg, "\n")))
 }
 
 // ---------------------------------------------------------------------------
-// App state + draw
+// Showcase text (pure; used by --demo and --screenshot)
 // ---------------------------------------------------------------------------
 
-priv struct CrApp {
-    pane: ui.terminal.PaneState,
-    win_w: f32,
-    win_h: f32,
-}
-
-priv fn cr_draw(app: CrApp, mut v: ui.View<u8>) {
-    ui.terminal.view_pane(app.pane, mut v)
-}
-
-priv fn cr_on(mut _app: CrApp, move _msg: u8, move cmds: ui.Cmds<u8>) -> ui.Cmds<u8> {
-    cmds
-}
-
-/// Showcase text fed by `--demo` and `--screenshot`. Starts with the Crimson signature, then
-/// `ui.terminal.build_demo_sample()` for ANSI, Unicode, Kitty and text-attribute coverage.
 pub fn cr_demo_text() -> str {
-    let out: str = std.text.with_capacity(8192u64)
+    let out: str = std.text.with_capacity(12288u64)
     out.push("\x1b]2;Crimson — Blood terminal\x07")
     out.push("\x1b[0m")
     out.push("  ██████╗██████╗ ██╗███╗   ███╗███████╗ ██████╗ ███╗   ██╗\r\n")
@@ -214,7 +176,8 @@ pub fn cr_demo_text() -> str {
     out.push("  ██║     ██╔══██╗██║██║╚██╔╝██║╚════██║██║   ██║██║╚██╗██║\r\n")
     out.push("  ╚██████╗██║  ██║██║██║ ╚═╝ ██║███████║╚██████╔╝██║ ╚████║\r\n")
     out.push("   ╚═════╝╚═╝  ╚═╝╚═╝╚═╝     ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═══╝\r\n")
-    out.push("  GPU-rendered · zero GC · written in Anomaly's Blood\r\n\r\n")
+    out.push("  Blood Terminal · GPU-rendered · zero GC · written in Anomaly's Blood\r\n")
+    out.push("  native Vulkan on Linux · Metal on macOS · D3D12 on Windows — no WebGPU, no wgpu-native\r\n\r\n")
     out.push("\x1b[1mTheme\x1b[0m  Crimson ink ")
     out.push("\x1b[38;2;240;45;74m#F02D4A\x1b[0m on ")
     out.push("\x1b[48;2;0;0;0;38;2;220;20;60m black #000000 \x1b[0m")
@@ -236,438 +199,842 @@ pub fn cr_demo_text() -> str {
         k += 1u64
     }
     out.push("\x1b[0m\r\n\r\n")
-    out.push(ui.terminal.build_demo_sample())
+    out.push("  \x1b[1mTruecolor\x1b[0m  ")
+    k = 0u64
+    while k < 64u64 {
+        let r: u64 = (k * 255u64) / 63u64
+        let g: u64 = 40u64 + ((63u64 - k) * 150u64) / 63u64
+        let b: u64 = 220u64 - (k * 180u64) / 63u64
+        out.push("\x1b[48;2;")
+        std.text.push_u64(mut out, r)
+        out.push(";")
+        std.text.push_u64(mut out, g)
+        out.push(";")
+        std.text.push_u64(mut out, b)
+        out.push("m ")
+        k += 1u64
+    }
+    out.push("\x1b[0m\r\n")
+    out.push("  \x1b[1mStyles\x1b[0m  \x1b[1mBold\x1b[0m  \x1b[3mItalic\x1b[0m  \x1b[2mDim\x1b[0m  \x1b[9mStrike\x1b[0m  \x1b[7mReverse\x1b[0m\r\n")
+    out.push("  \x1b[1mUnderlines\x1b[0m  \x1b[4mSingle\x1b[0m  \x1b[4:2mDouble\x1b[0m  \x1b[4:3mCurly\x1b[0m  \x1b[4:4mDotted\x1b[0m  \x1b[4:5mDashed\x1b[0m\r\n\r\n")
+    out.push("  \x1b[38;2;110;140;180m●\x1b[0m \x1b[38;2;122;150;112m●\x1b[0m \x1b[38;2;218;165;75m●\x1b[0m \x1b[38;2;178;108;148m●\x1b[0m  Box drawing:  ╭──────────╮  ╭──────────╮\r\n")
+    out.push("  \x1b[38;2;95;160;165m●\x1b[0m \x1b[38;2;255;72;98m●\x1b[0m  Static:       │ ▁▂▃▄▅▆▇█ │  ╰──────────╯\r\n\r\n")
+    out.push("  \x1b[38;2;220;20;60mcrimson\x1b[0m \x1b[2m~/Projects/crimson\x1b[0m \x1b[38;2;220;20;60m❯\x1b[0m blood test\r\n")
+    out.push("  \x1b[2mok listed=0 picked=6 executed=6 passed=6 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
+    out.push("  \x1b[38;2;220;20;60mfn\x1b[0m \x1b[38;2;255;112;134mmain\x1b[0m() -> u8 needs { CrNative } {\r\n")
+    out.push("      let cells = cr_build_cells(term, theme)\r\n")
+    out.push("      CrNative.render(cells, cols, rows)   \x1b[2m// Vulkan · Metal · D3D12\x1b[0m\r\n")
+    out.push("  }\r\n")
     out
 }
 
 // ---------------------------------------------------------------------------
-// Pane actions ↔ session / window
+// App state
 // ---------------------------------------------------------------------------
 
-priv fn cr_send_to_session(mut session: ui.terminal.LocalSession, bytes: [u8]) -> bool needs { pty.PtySys, std.os.Libc } {
-    try {
-        let _ = session.send(bytes)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
+@derive(Copy)
+priv struct CrSel {
+    active: bool = false,
+    anchor_row: u64 = 0u64,
+    anchor_col: u64 = 0u64,
+    focus_row: u64 = 0u64,
+    focus_col: u64 = 0u64,
+}
+
+priv struct CrApp {
+    term: vt.Terminal,
+    theme: CrTheme,
+    cols: u64,
+    rows: u64,
+    cell_w: u32,
+    cell_h: u32,
+    baseline: u32,
+    pad_x: u32,
+    pad_y: u32,
+    dirty: bool,
+    focused: bool,
+    cursor_on: bool,
+    exited: bool,
+    dragging: bool,
+    sel: CrSel,
+    last_title: str,
+}
+
+priv fn cr_vrgb(c: CrRgb) -> vt.Rgb {
+    vt.Rgb.new(c.r, c.g, c.b)
+}
+
+priv fn cr_palette(t: CrTheme) -> vt.Palette {
+    let ansi: [vt.Rgb; 16] = [
+        cr_vrgb(t.ansi[0u64]), cr_vrgb(t.ansi[1u64]), cr_vrgb(t.ansi[2u64]), cr_vrgb(t.ansi[3u64]),
+        cr_vrgb(t.ansi[4u64]), cr_vrgb(t.ansi[5u64]), cr_vrgb(t.ansi[6u64]), cr_vrgb(t.ansi[7u64]),
+        cr_vrgb(t.ansi[8u64]), cr_vrgb(t.ansi[9u64]), cr_vrgb(t.ansi[10u64]), cr_vrgb(t.ansi[11u64]),
+        cr_vrgb(t.ansi[12u64]), cr_vrgb(t.ansi[13u64]), cr_vrgb(t.ansi[14u64]), cr_vrgb(t.ansi[15u64]),
+    ]
+    vt.Palette {
+        base_ansi: ansi,
+        base_fg: cr_vrgb(t.fg),
+        base_bg: cr_vrgb(t.bg),
+        base_cursor: cr_vrgb(t.cursor),
+        overrides: Vec.new<Option<vt.Rgb>>(),
+        fg_override: .None,
+        bg_override: .None,
+        cursor_override: .None,
     }
 }
 
-priv fn cr_resize_session(mut session: ui.terminal.LocalSession, size: vt.GridSize, pixels: Option<vt.PixelSize>) -> bool needs { pty.PtySys } {
-    try {
-        session.resize(size, pixels)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false
+/// Backing store that keeps `term`'s palette in sync with the Crimson theme.
+priv fn cr_make_term(rows: u64, cols: u64, theme: CrTheme) -> vt.Terminal {
+    let config: vt.Config = vt.Config {
+        size: vt.GridSize.new(rows, cols),
+        scrollback: vt.Scrollback.Lines(10_000u64),
+        color_scheme: vt.ColorScheme.Dark,
     }
+    let term: vt.Terminal = vt.Terminal.with_config(config)
+    term.set_palette(cr_palette(theme))
+    term
 }
 
-priv fn cr_flush_session_tx(mut session: ui.terminal.LocalSession) needs { pty.PtySys, std.os.Libc } {
-    if session.has_pending_tx() {
-        try {
-            let _ = session.flush_tx()?
-        } catch {
-            std.sys.IoError { .. } => {}
-        }
-    }
+priv fn cr_abs_top(term: vt.Terminal) -> u64 {
+    let sb: u64 = term.scrollback_len()
+    let off: u64 = term.viewport_offset()
+    if off >= sb { 0u64 } else { sb - off }
 }
 
-/// Handles outbound `PaneAction`s while a session is alive. Returns true when the pane requested
-/// a clipboard paste (so the caller can immediately route the clipboard text back).
-priv fn cr_apply_actions(
-    mut actions: Vec<ui.terminal.PaneAction>,
-    mut session: ui.terminal.LocalSession,
-    sh: ui.Window,
-    now_ns: u64,
-    mut pane: ui.terminal.PaneState,
-    trace_on: bool,
-) -> bool needs { ui.WindowHost, pty.PtySys, std.os.Libc, std.sys.Stdio } {
-    if actions.len() == 0u64 { return false }
-    let drained: Vec<ui.terminal.PaneAction> = std.mem.replace(mut actions, Vec.new<ui.terminal.PaneAction>())
-    let want_paste = false
-    for act in move drained {
-        match move act {
-            .SendBytes(bytes) => {
-                let nbytes: u64 = bytes.len()
-                let ok_send: bool = cr_send_to_session(mut session, bytes.view_of())
-                cr_trace(trace_on, "SendBytes len=$nbytes ok=$ok_send")
-            }
-            .ResizePty { size, pixels } => {
-                let ok_resize: bool = cr_resize_session(mut session, size, pixels)
-                cr_trace(trace_on, "ResizePty ${size.cols}x${size.rows} ok=$ok_resize")
-            }
-            .CopyText(text) => {
-                let _ = sh.clipboard_write(text)
-            }
-            .RequestPaste => {
-                want_paste = true
-            }
-            .TitleChanged(raw) => {
-                let clean: str = cr_sanitize_title(raw)
-                if clean.len() > 0u64 {
-                    let _ = sh.set_title(clean)
+priv fn cr_sel_le(r1: u64, c1: u64, r2: u64, c2: u64) -> bool {
+    r1 < r2 || (r1 == r2 && c1 <= c2)
+}
+
+/// Fills `cells` with 4 words per cell: [codepoint, fg 0xRRGGBB, bg 0xRRGGBB, flags].
+priv fn cr_build_cells(app: CrApp, mut cells: [u32]) {
+    let term: vt.Terminal = app.term
+    let theme: CrTheme = app.theme
+    let cols: u64 = app.cols
+    let rows: u64 = app.rows
+    let off: u64 = term.viewport_offset()
+    let top_abs: u64 = cr_abs_top(term)
+    let cursor: vt.Cursor = term.cursor()
+    let modes: vt.Modes = term.modes()
+    let cursor_vis: bool = cursor.visible && modes.cursor_visible && off == 0u64 && app.cursor_on && cursor.row < rows && cursor.col < cols
+    let sel_on: bool = app.sel.active
+    let sel_a_is_start: bool = cr_sel_le(app.sel.anchor_row, app.sel.anchor_col, app.sel.focus_row, app.sel.focus_col)
+    let sel_sr: u64 = if sel_a_is_start { app.sel.anchor_row } else { app.sel.focus_row }
+    let sel_sc: u64 = if sel_a_is_start { app.sel.anchor_col } else { app.sel.focus_col }
+    let sel_er: u64 = if sel_a_is_start { app.sel.focus_row } else { app.sel.anchor_row }
+    let sel_ec: u64 = if sel_a_is_start { app.sel.focus_col } else { app.sel.anchor_col }
+
+    let i: u64 = 0u64
+    while i < rows {
+        let row_abs: u64 = top_abs + i
+        let j: u64 = 0u64
+        while j < cols {
+            let cell: vt.Cell = term.cell(i, j)
+            let cp: u32 = 0u32
+            let bg_ov: CrRgb = theme.bg
+            let has_bg_ov: bool = false
+            let wide: bool = false
+            let skip: bool = false
+            match cell.content() {
+                .Empty => {}
+                .Scalar(sc) => { cp = sc }
+                .Grapheme(_) => {
+                    let gs: str = term.grapheme_at(i, j)
+                    for ch: u32 in gs.chars() {
+                        cp = ch
+                        break
+                    }
+                }
+                .BgPalette(idx) => {
+                    bg_ov = theme.indexed(idx)
+                    has_bg_ov = true
+                }
+                .BgRgb { r, g, b } => {
+                    bg_ov = CrRgb { r, g, b }
+                    has_bg_ov = true
                 }
             }
-            .Bell => {
-                let _ = sh.haptic(ui.HAPTIC_GENERIC)
+            match cell.width() {
+                .WideTail => {
+                    skip = true
+                }
+                .Wide | .WideHead => {
+                    wide = true
+                }
+                .Narrow => {}
             }
-            .OpenLink(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => {}
+            let st: vt.Style = term.style_at(i, j)
+            let fg: CrRgb = theme.resolve(st.fg(), theme.fg)
+            let bg: CrRgb = if has_bg_ov { bg_ov } else { theme.resolve(st.bg(), theme.bg) }
+            if st.has_attr(vt.ATTR_REVERSE) {
+                let tmp: CrRgb = fg
+                fg = bg
+                bg = tmp
+            }
+            if st.has_attr(vt.ATTR_DIM) {
+                fg = fg.mix(bg, 0.55)
+            }
+            if sel_on && cr_sel_le(sel_sr, sel_sc, row_abs, j) && cr_sel_le(row_abs, j, sel_er, sel_ec) {
+                bg = bg.mix(theme.selection_bg, theme.selection_alpha)
+            }
+            let flags: u32 = 0u32
+            if st.has_attr(vt.ATTR_BOLD) { flags |= CR_F_BOLD }
+            if st.has_attr(vt.ATTR_ITALIC) { flags |= CR_F_ITALIC }
+            if st.has_attr(vt.ATTR_HIDDEN) { flags |= CR_F_HIDE }
+            if st.has_attr(vt.ATTR_STRIKE) { flags |= CR_F_STRIKE }
+            if st.has_attr(vt.ATTR_OVERLINE) { flags |= CR_F_OVERLINE }
+            match st.underline() {
+                .None => {}
+                .Double => { flags |= CR_F_UNDERLINE | CR_F_UNDERLINE2 }
+                _ => { flags |= CR_F_UNDERLINE }
+            }
+            if wide { flags |= CR_F_WIDE }
+            if cursor_vis && i == cursor.row && j == cursor.col {
+                match cursor.shape {
+                    .Block => {
+                        bg = theme.cursor
+                        fg = theme.cursor_text
+                    }
+                    .Bar => { flags |= CR_F_CURSOR_BAR }
+                    .Underline => { flags |= CR_F_CURSOR_UNDERLINE }
+                }
+            }
+            let idx: u64 = (i * cols + j) * 4u64
+            cells[idx] = if skip { 0u32 } else { cp }
+            cells[idx + 1u64] = fg.pack()
+            cells[idx + 2u64] = bg.pack()
+            cells[idx + 3u64] = flags
+            j += 1u64
         }
-    }
-    if want_paste {
-        if sh.clipboard_read() is .Some(clip) && clip.len() > 0u64 {
-            let follow: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
-            pane.handle_input(ui.terminal.PaneInput.Paste(clip), now_ns, mut follow)
-            let _ = cr_apply_actions(mut follow, mut session, sh, now_ns, mut pane, trace_on)
-        }
-    }
-    want_paste
-}
-
-// ---------------------------------------------------------------------------
-// Event translation helpers
-// ---------------------------------------------------------------------------
-
-priv fn cr_read_ime(sh: ui.Window, kind: u32, mut scratch: buf<u8>) -> str needs { ui.WindowHost } {
-    if kind != ui.engine.EV_PREEDIT && kind != ui.engine.EV_COMMIT {
-        return ""
-    }
-    let got: u64 = {
-        let dst: [u8] = std.buf.slice_u8_mut(mut scratch, 0u64, CR_IME_BUF_CAP)
-        if kind == ui.engine.EV_PREEDIT { sh.ime_preedit(mut dst) } else { sh.ime_commit(mut dst) }
-    }
-    if got == 0u64 { return "" }
-    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(got)
-    let i: u64 = 0u64
-    while i < got {
-        out.push_byte(scratch.get(i))
         i += 1u64
     }
-    out.into_str_lossy()
 }
 
-priv fn cr_wait_ms(pane: ui.terminal.PaneState, now_ns: u64, busy: bool) -> u64 {
-    if busy { return 0u64 }
-    if pane.has_pending_snapshot() { return 0u64 }
-    let deadline: u64 = now_ns + CR_MAX_WAIT_MS * 1_000_000u64
-    match pane.next_tick_deadline_ns(now_ns) {
-        .Some(t) => if t < deadline { deadline = t },
-        .None => {}
-    }
-    match pane.next_animation_deadline_ns() {
-        .Some(t) => if t < deadline { deadline = t },
-        .None => {}
-    }
-    if deadline <= now_ns {
-        return 1u64
-    }
-    let delta: u64 = deadline - now_ns
-    let ms: u64 = (delta + 999_999u64) / 1_000_000u64
-    if ms < 1u64 { 1u64 } else if ms > CR_MAX_WAIT_MS { CR_MAX_WAIT_MS } else { ms }
-}
+// ---------------------------------------------------------------------------
+// PTY helpers
+// ---------------------------------------------------------------------------
 
-priv fn cr_feed_notice(mut pane: ui.terminal.PaneState, now_ns: u64, mut actions: Vec<ui.terminal.PaneAction>) {
-    pane.feed("\r\n\x1b[1;38;2;220;20;60m[crimson: shell exited — close the window or press Enter]\x1b[0m\r\n", now_ns, mut actions)
-}
-
-priv fn cr_dispatch_actions_without_session(
-    mut actions: Vec<ui.terminal.PaneAction>,
-    sh: ui.Window,
-    now_ns: u64,
-    mut pane: ui.terminal.PaneState,
-) needs { ui.WindowHost } {
-    if actions.len() == 0u64 { return }
-    let drained: Vec<ui.terminal.PaneAction> = std.mem.replace(mut actions, Vec.new<ui.terminal.PaneAction>())
-    let want_paste = false
-    for act in move drained {
-        match move act {
-            .CopyText(text) => { let _ = sh.clipboard_write(text) }
-            .TitleChanged(raw) => {
-                let clean: str = cr_sanitize_title(raw)
-                if clean.len() > 0u64 { let _ = sh.set_title(clean) }
+priv fn cr_pty_write(mut p: pty.Pty, fd: i32, bytes: [u8]) needs { pty.PtySys, std.os.Libc } {
+    let total: u64 = bytes.len()
+    let off: u64 = 0u64
+    let turns: u32 = 0u32
+    while off < total && turns < 400u32 {
+        let wrote: u64 = try {
+            p.write_some(bytes[off..total])?
+        } catch {
+            std.sys.IoError { kind, path } => if kind is std.sys.IoKind.WouldBlock { 0u64 } else { return () },
+        }
+        if wrote > 0u64 {
+            off += wrote
+            turns = 0u32
+        } else {
+            let fds = std.os.poll_batch(fd, std.os.POLLOUT)
+            let _ = try {
+                std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1u64), 20i32)?
+            } catch {
+                std.os.Errno { .. } => 0i32,
             }
-            .RequestPaste => { want_paste = true }
-            .Bell => { let _ = sh.haptic(ui.HAPTIC_GENERIC) }
-            .SendBytes(_) | .ResizePty { .. } | .OpenLink(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => {}
-        }
-    }
-    if want_paste {
-        if sh.clipboard_read() is .Some(clip) && clip.len() > 0u64 {
-            let follow: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
-            pane.handle_input(ui.terminal.PaneInput.Paste(clip), now_ns, mut follow)
-            cr_dispatch_actions_without_session(mut follow, sh, now_ns, mut pane)
+            turns += 1u32
         }
     }
 }
 
-// ---------------------------------------------------------------------------
-// Headless screenshot mode
-// ---------------------------------------------------------------------------
-
-priv fn cr_run_headless(args: CrArgs, shot_path: str) -> u8
-    needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Stdio }
-{
-    let defaults: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
-    let shot_cols: u64 = 100u64
-    let shot_rows: u64 = 48u64
-    let win_w: f32 = shot_cols.to_f32() * defaults.cell_w + defaults.pad_x * 2.0
-    let win_h: f32 = shot_rows.to_f32() * defaults.cell_h + defaults.pad_y * 2.0
-    let sh: ui.Window = ui.Window.open(win_w, win_h, CR_DEFAULT_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
-    if !sh.is_open() {
-        cr_write_err("crimson: failed to open headless window\n")
-        return 1u8
+priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.os.Libc } {
+    let cwd: str = match args.dir {
+        .Some(d) => d.clone(),
+        .None => "",
     }
-    let metrics: ui.terminal.CellMetrics = cr_measure_metrics(sh, defaults, true)
-    let size: vt.GridSize = metrics.grid_for(win_w, win_h)
-    let pane: ui.terminal.PaneState = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, .Dark, 10_000u64, ui.terminal.HostPlatform.current())
-    pane.set_metrics(metrics, CR_FONT_SIZE_PT)
-    pane.set_custom_theme(crimson_theme(), .Dark)
-    pane.color_emoji_icons = sh.has_cap(ui.CAP_ICONS)
-    let now0: u64 = std.sys.Clock.now()
-    let actions0: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
-    let text: str = cr_demo_text()
-    pane.feed(text, now0, mut actions0)
-    for act in move actions0 {
-        match move act {
-            .TitleChanged(raw) => {
-                let clean: str = cr_sanitize_title(raw)
-                if clean.len() > 0u64 { let _ = sh.set_title(clean) }
-            }
-            _ => {}
-        }
-    }
-    let tick_actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
-    pane.tick(now0, mut tick_actions)
-    pane.flush_snapshot()
-    let app: CrApp = CrApp { pane: move pane, win_w, win_h }
-    let scene: ui.Scene<u8> = ui.Scene.open<u8>(512u64, win_w, win_h)
-    scene.prefer(.Instant)
-    let kind: ui.engine.FrameKind = scene.step_host_with(app, mut sh, cr_draw)
-    if !(kind is ui.engine.FrameKind.Idle) {
-        let _ = sh.present_offscreen(mut scene, kind, false)
-    }
-    let ok: bool = sh.screenshot(shot_path)
-    app.pane.release_gpu_media(mut sh)
-    scene.close()
-    sh.close()
-    if ok { 0u8 } else { 1u8 }
-}
-
-/// Runs `--cmd` in a real PTY, feeds the output through the same pipeline as the interactive
-/// terminal, settles, and captures one headless 2x PNG.
-priv fn cr_run_headless_session(args: CrArgs, shot_path: str) -> u8
-    needs { ui.WindowHost, pty.PtySys, ui.terminal.KittyTransferSys, std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Stdio }
-{
-    let defaults: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
-    let win_w: f32 = 100.0 * defaults.cell_w + defaults.pad_x * 2.0
-    let win_h: f32 = 30.0 * defaults.cell_h + defaults.pad_y * 2.0
-    let sh: ui.Window = ui.Window.open(win_w, win_h, CR_DEFAULT_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Headless { scale: ui.BackingScale.Retina2x })
-    if !sh.is_open() {
-        cr_write_err("crimson: failed to open headless window\n")
-        return 1u8
-    }
-    let metrics: ui.terminal.CellMetrics = cr_measure_metrics(sh, defaults, true)
-    let size: vt.GridSize = metrics.grid_for(win_w, win_h)
-    let pane: ui.terminal.PaneState = ui.terminal.PaneState.with_scrollback(size.rows, size.cols, .Dark, 10_000u64, ui.terminal.HostPlatform.current())
-    pane.set_metrics(metrics, CR_FONT_SIZE_PT)
-    pane.set_custom_theme(crimson_theme(), .Dark)
-    pane.color_emoji_icons = sh.has_cap(ui.CAP_ICONS)
-    let (bold_face, italic_face, bold_italic_face) = cr_bind_faces(mut sh)
-    pane.bold_face = bold_face
-    pane.italic_face = italic_face
-    pane.bold_italic_face = bold_italic_face
-    let opened: Option<ui.terminal.LocalSession> = cr_open_session(args, pane.term.size())
-    let .Some(session) = move opened else {
-        cr_write_err("crimson: failed to start command\n")
-        sh.close()
-        return 1u8
-    }
-    let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65_536u64)
-    let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
-    let start_ns: u64 = std.sys.Clock.now()
-    let last_rx_ns: u64 = start_ns
-    let saw_output: bool = false
-    let eof: bool = false
-    let running: bool = true
-    while running {
-        let now: u64 = std.sys.Clock.now()
-        if now >= start_ns && (now - start_ns) >= 3_000_000_000u64 {
-            break
-        }
-        let reads: u64 = 0u64
-        if !eof {
-            loop {
-                let st: ui.terminal.PollRead = try {
-                    session.poll_read(mut rx)?
-                } catch {
-                    std.sys.IoError { .. } => ui.terminal.PollRead.Eof,
-                }
-                match st {
-                    .Ready(_) => {
-                        reads += 1u64
-                        if reads >= 16u64 { break }
-                    }
-                    .Pending => break,
-                    .Eof => { eof = true; break }
-                }
-            }
-        }
-        if rx.len() > 0u64 {
-            pane.feed_local_deferred(rx.view_of(), now, ui.terminal.KittyTransferLimits.local_with_tmpdir(std.sys.Env.var("TMPDIR")), mut actions)
-            rx.clear()
-            pane.flush_snapshot()
-            saw_output = true
-            last_rx_ns = now
-        }
-        pane.tick(now, mut actions)
-        let _ = cr_apply_actions(mut actions, mut session, sh, now, mut pane, false)
-        cr_flush_session_tx(mut session)
-        if eof {
-            break
-        }
-        if saw_output && now >= last_rx_ns && (now - last_rx_ns) >= 180_000_000u64 {
-            break
-        }
-        std.sys.Clock.sleep(std.time.millis(3i64))
-    }
-    let tail_now: u64 = std.sys.Clock.now()
-    pane.tick(tail_now, mut actions)
-    pane.flush_snapshot()
-    let app: CrApp = CrApp { pane: move pane, win_w, win_h }
-    let scene: ui.Scene<u8> = ui.Scene.open<u8>(512u64, win_w, win_h)
-    scene.prefer(.Instant)
-    let kind: ui.engine.FrameKind = scene.step_host_with(app, mut sh, cr_draw)
-    if !(kind is ui.engine.FrameKind.Idle) {
-        let _ = sh.present_offscreen(mut scene, kind, false)
-    }
-    let ok: bool = sh.screenshot(shot_path)
-    app.pane.release_gpu_media(mut sh)
-    scene.close()
-    sh.close()
-    let _ = session.kill_and_close()
-    if ok { 0u8 } else { 1u8 }
-}
-
-// ---------------------------------------------------------------------------
-// Interactive mode
-// ---------------------------------------------------------------------------
-
-priv fn cr_open_session(args: CrArgs, size: vt.GridSize) -> Option<ui.terminal.LocalSession>
-    needs { pty.PtySys, std.os.Libc, std.sys.Env }
-{
-    let cwd: str = args.dir ?? ""
     let shell: str = std.sys.Env.var("SHELL") ?? CR_DEFAULT_SHELL
-    let opened: Option<ui.terminal.LocalSession> = if args.cmd is .Some(cmd_text) {
+    let envs: Vec<(str, str)> = [
+        ("TERM", "xterm-256color"),
+        ("COLORTERM", "truecolor"),
+    ].to_vec()
+    let options: pty.SpawnOptions = pty.SpawnOptions {
+        cwd,
+        env: pty.EnvPolicy.Overlay(move envs),
+        size: pty.WinSize.new(rows.to_u16(), cols.to_u16()),
+        raw_win_args: .None,
+    }
+    let opened: Option<pty.Pty> = if args.cmd is .Some(cmd_text) {
         try {
-            .Some(ui.terminal.LocalSession.spawn(CR_DEFAULT_SHELL, ["-c", cmd_text.clone()], cwd, size, .None)?)
+            .Some(pty.Pty.spawn(CR_DEFAULT_SHELL, ["-c", cmd_text.clone()], options)?)
         } catch {
             std.sys.IoError { .. } => .None,
         }
     } else {
         try {
-            .Some(ui.terminal.LocalSession.spawn(shell, [], cwd, size, .None)?)
+            .Some(pty.Pty.spawn(shell, [], options)?)
         } catch {
             std.sys.IoError { .. } => .None,
         }
     }
-    opened
+    match opened {
+        .Some(p) => {
+            if std.os.target_os() < 2u8 {
+                if p.wait_handle().as_raw_fd() is .Some(handle_fd) {
+                    if handle_fd >= 0i32 {
+                        let _ = try {
+                            std.os.fcntl_nonblocking(handle_fd, true)?
+                            true
+                        } catch {
+                            std.os.Errno { .. } => false,
+                        }
+                    }
+                }
+            }
+            .Some(move p)
+        }
+        .None => .None,
+    }
 }
 
-priv fn cr_run_interactive(args: CrArgs) -> u8
-    needs {
-        ui.WindowHost, pty.PtySys, ui.terminal.KittyTransferSys, CrHostPostSys,
-        std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Process,
-        std.sys.Stdio,
-    }
-{
-    let platform: ui.terminal.HostPlatform = ui.terminal.HostPlatform.current()
-    let defaults: ui.terminal.CellMetrics = ui.terminal.CellMetrics.default_mono()
-    let win_w0: f32 = CR_DEFAULT_COLS.to_f32() * defaults.cell_w + defaults.pad_x * 2.0
-    let win_h0: f32 = CR_DEFAULT_ROWS.to_f32() * defaults.cell_h + defaults.pad_y * 2.0
-    let surface_mode: ui.SurfaceMode = ui.SurfaceMode.Standard { start_hidden: true, min_w_pt: 240.0, min_h_pt: 140.0 }
-    let sh: ui.Window = ui.Window.open(win_w0, win_h0, CR_DEFAULT_TITLE, ui.tokens.Theme.Dark, surface_mode)
-    if !sh.is_open() {
-        cr_write_err("crimson: failed to open window\n")
-        return 1u8
-    }
-    let metrics: ui.terminal.CellMetrics = cr_measure_metrics(sh, defaults, false)
-    let (bold_face, italic_face, bold_italic_face) = cr_bind_faces(mut sh)
-    let want_w: u32 = cr_ceil_u32(CR_DEFAULT_COLS.to_f32() * metrics.cell_w + metrics.pad_x * 2.0)
-    let want_h: u32 = cr_ceil_u32(CR_DEFAULT_ROWS.to_f32() * metrics.cell_h + metrics.pad_y * 2.0)
-    sh.set_logical_size(want_w, want_h)
-    let win_w: f32 = want_w.to_f32()
-    let win_h: f32 = want_h.to_f32()
-    let initial_size: vt.GridSize = metrics.grid_for(win_w, win_h)
-    let pane: ui.terminal.PaneState = ui.terminal.PaneState.with_scrollback(initial_size.rows, initial_size.cols, .Dark, 10_000u64, platform)
-    pane.set_metrics(metrics, CR_FONT_SIZE_PT)
-    pane.set_custom_theme(crimson_theme(), .Dark)
-    pane.bold_face = bold_face
-    pane.italic_face = italic_face
-    pane.bold_italic_face = bold_italic_face
-    pane.color_emoji_icons = sh.has_cap(ui.CAP_ICONS)
-
-    let now0: u64 = std.sys.Clock.now()
-    let actions: Vec<ui.terminal.PaneAction> = Vec.new<ui.terminal.PaneAction>()
-    if args.demo {
-        pane.feed(cr_demo_text(), now0, mut actions)
-    }
-    let opened: Option<ui.terminal.LocalSession> = cr_open_session(args, pane.term.size())
-    let .Some(session) = move opened else {
-        cr_write_err("crimson: failed to start shell\n")
-        sh.close()
-        return 1u8
-    }
-    let session = move session
-    let _ = cr_apply_actions(mut actions, mut session, sh, now0, mut pane, false)
-    cr_flush_session_tx(mut session)
-
-    sh.set_visible(true)
-
-    let kitty_limits: ui.terminal.KittyTransferLimits = ui.terminal.KittyTransferLimits.local_with_tmpdir(std.sys.Env.var("TMPDIR"))
-    let trace_on: bool = std.sys.Env.var("CRIMSON_TRACE") is .Some(_)
-    let ch: std.sync.Channel<Vec<u8>> = std.sync.Channel.unbounded<Vec<u8>>()
-    let sink: std.sync.Sink<Vec<u8>> = ch.sink()
-    let stop: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.new_atomic<u32>(0u32)
-    let pty_fd: i32 = match session.wait_handle().as_raw_fd() {
+priv fn cr_pty_fd(p: pty.Pty) -> i32 {
+    match p.wait_handle().as_raw_fd() {
         .Some(fd) => fd,
         .None => -1i32,
     }
-    let host_handle: u64 = sh.host_handle()
+}
 
-    let app: CrApp = CrApp { pane: move pane, win_w, win_h }
-    let scene: ui.Scene<u8> = ui.Scene.open<u8>(512u64, win_w, win_h)
-    scene.prefer(.Instant)
-    cr_trace(trace_on, "window open ${win_w}x${win_h} host=$host_handle")
-    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(CR_EVENT_BUF_CAP, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: 0u64 })
-    let ime_buf: buf<u8> = std.buf.filled<u8>(CR_IME_BUF_CAP, 0u8)
-    let tracker: ui.terminal.InputTracker = ui.terminal.InputTracker.new()
+priv fn cr_pty_resize(p: pty.Pty, rows: u64, cols: u64) needs { pty.PtySys } {
+    try {
+        p.resize(pty.WinSize.new(rows.to_u16(), cols.to_u16()))?
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+}
+
+/// Non-blocking read of all bytes currently available on `fd`. Returns (bytes_appended, eof).
+priv fn cr_read_available(fd: i32, mut out: std.bytes.Bytes) -> (u64, bool) needs { std.os.Libc } {
+    let scratch: buf<u8> = std.buf.filled<u8>(65_536u64, 0u8)
+    let got: u64 = 0u64
+    let round: u64 = 0u64
+    while round < 8u64 {
+        let res: Result<u64, i32> = try {
+            let raw_n: i64 = {
+                let dst: [u8] = std.buf.slice_mut<u8>(mut scratch, 0u64, 65_536u64)
+                std.os.Libc.read(fd, mut dst)?
+            }
+            .Ok(if raw_n <= 0i64 { 0u64 } else { raw_n.to_u64() })
+        } catch {
+            std.os.Errno { code } => .Err(code),
+        }
+        match res {
+            .Ok(n) => {
+                if n == 0u64 { return (got, true) }
+                out.push_bytes(std.buf.slice<u8>(scratch, 0u64, n))
+                got += n
+            }
+            .Err(code) => {
+                if code == std.os.EINTR { continue }
+                if code == std.os.EAGAIN { return (got, false) }
+                return (got, true)
+            }
+        }
+        round += 1u64
+    }
+    (got, false)
+}
+
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+
+priv fn cr_mods_from_bits(bits: u32) -> vt.KeyMods {
+    vt.KeyMods {
+        shift: (bits & 1u32) != 0u32,
+        alt: (bits & 4u32) != 0u32,
+        ctrl: (bits & 2u32) != 0u32,
+        super_key: (bits & 8u32) != 0u32,
+        caps_lock: false,
+        num_lock: false,
+        alt_side: vt.KeySide.Either,
+    }
+}
+
+priv fn cr_key_from_code(code: u32, cp: u32) -> Option<vt.Key> {
+    match code {
+        0u32 => .Some(vt.Key.Char(cp)),
+        1u32 => .Some(vt.Key.Enter),
+        2u32 => .Some(vt.Key.Tab),
+        3u32 => .Some(vt.Key.Backspace),
+        4u32 => .Some(vt.Key.Escape),
+        5u32 => .Some(vt.Key.Insert),
+        6u32 => .Some(vt.Key.Delete),
+        7u32 => .Some(vt.Key.Left),
+        8u32 => .Some(vt.Key.Right),
+        9u32 => .Some(vt.Key.Up),
+        10u32 => .Some(vt.Key.Down),
+        11u32 => .Some(vt.Key.Home),
+        12u32 => .Some(vt.Key.End),
+        13u32 => .Some(vt.Key.PageUp),
+        14u32 => .Some(vt.Key.PageDown),
+        _ => if code >= 15u32 && code <= 26u32 { .Some(vt.Key.F((code - 14u32).to_u8())) } else { .None },
+    }
+}
+
+priv fn cr_touch(mut app: CrApp, now_ns: u64) {
+    app.cursor_on = true
+    app.dirty = true
+    let _ = now_ns
+}
+
+priv fn cr_copy_selection(mut app: CrApp) needs { CrNative } {
+    if !app.sel.active { return }
+    if app.sel.anchor_row == app.sel.focus_row && app.sel.anchor_col == app.sel.focus_col {
+        return
+    }
+    let sel: vt.Selection = vt.Selection {
+        anchor: vt.AbsPoint { abs_row: app.sel.anchor_row, col: app.sel.anchor_col },
+        focus: vt.AbsPoint { abs_row: app.sel.focus_row, col: app.sel.focus_col },
+        kind: vt.SelectionKind.Char,
+    }
+    app.term.set_selection(sel)
+    let text: str = app.term.selected_text()
+    app.term.clear_selection()
+    if text.len() > 0u64 {
+        CrNative.clipboard_set(std.bytes.of_str(text))
+    }
+}
+
+priv fn cr_paste_clipboard(mut app: CrApp, mut p: pty.Pty, fd: i32, now_ns: u64) needs { CrNative, pty.PtySys, std.os.Libc } {
+    let raw: buf<u8> = std.buf.filled<u8>(65_536u64, 0u8)
+    let dst: [u8] = std.buf.slice_mut<u8>(mut raw, 0u64, 65_536u64)
+    let len: u64 = CrNative.clipboard_get(mut dst)
+    if len == 0u64 { return }
+    if app.term.viewport_offset() > 0u64 {
+        app.term.scroll(vt.ScrollTarget.Bottom)
+        app.dirty = true
+    }
+    let bb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+    bb.push_bytes(dst[0u64..len])
+    let decoded: Option<str> = try {
+        .Some(bb.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match decoded {
+        .Some(txt) => {
+            if txt.len() > 0u64 {
+                let enc: std.bytes.Bytes = app.term.encode_paste(txt)
+                if enc.len() > 0u64 {
+                    cr_pty_write(mut p, fd, enc.view_of())
+                }
+            }
+        }
+        .None => {}
+    }
+    cr_touch(mut app, now_ns)
+}
+
+priv fn cr_mouse_button(sdl_button: u32) -> vt.MouseButton {
+    if sdl_button == 1u32 { vt.MouseButton.Left } else if sdl_button == 3u32 { vt.MouseButton.Right } else if sdl_button == 2u32 { vt.MouseButton.Middle } else { vt.MouseButton.None }
+}
+
+priv fn cr_cell_at(app: CrApp, x: u32, y: u32) -> (u64, u64) {
+    let col: u64 = if x <= app.pad_x { 0u64 } else { ((x - app.pad_x) / app.cell_w).to_u64() }
+    let row: u64 = if y <= app.pad_y { 0u64 } else { ((y - app.pad_y) / app.cell_h).to_u64() }
+    let cc: u64 = if col >= app.cols { app.cols - 1u64 } else { col }
+    let rr: u64 = if row >= app.rows { app.rows - 1u64 } else { row }
+    (cc, rr)
+}
+
+priv fn cr_handle_key(
+    mut app: CrApp,
+    mut p: pty.Pty,
+    fd: i32,
+    code: u32,
+    cp: u32,
+    mods_bits: u32,
+    repeat: bool,
+    now_ns: u64,
+) needs { pty.PtySys, std.os.Libc, CrNative } {
+    let ctrl: bool = (mods_bits & 2u32) != 0u32
+    let alt: bool = (mods_bits & 4u32) != 0u32
+    let shift: bool = (mods_bits & 1u32) != 0u32
+    let superk: bool = (mods_bits & 8u32) != 0u32
+    let lower: u32 = if cp >= 65u32 && cp <= 90u32 { cp + 32u32 } else { cp }
+    if ctrl && shift && code == 0u32 {
+        if lower == 99u32 {
+            cr_copy_selection(mut app)
+            cr_touch(mut app, now_ns)
+            return ()
+        }
+        if lower == 118u32 {
+            cr_paste_clipboard(mut app, mut p, fd, now_ns)
+            return ()
+        }
+    }
+    if shift && !ctrl && !alt && !superk {
+        if code == 13u32 {
+            app.term.scroll(vt.ScrollTarget.PageUp)
+            app.dirty = true
+            return ()
+        }
+        if code == 14u32 {
+            app.term.scroll(vt.ScrollTarget.PageDown)
+            app.dirty = true
+            return ()
+        }
+    }
+    if superk { return () }
+    let named: bool = code != 0u32
+    let send: bool = named || (ctrl && !alt)
+    if !send { return () }
+    if app.term.viewport_offset() > 0u64 {
+        app.term.scroll(vt.ScrollTarget.Bottom)
+    }
+    match cr_key_from_code(code, cp) {
+        .Some(k) => {
+            let mods: vt.KeyMods = cr_mods_from_bits(mods_bits)
+            let ev: vt.KeyEvent = vt.KeyEvent {
+                key: k,
+                mods,
+                action: if repeat { vt.KeyAction.Repeat } else { vt.KeyAction.Press },
+                text: "",
+            }
+            let bytes: std.bytes.Bytes = app.term.encode_key(ev, vt.OptionAsAlt.Both)
+            if bytes.len() > 0u64 {
+                cr_pty_write(mut p, fd, bytes.view_of())
+            }
+            cr_touch(mut app, now_ns)
+        }
+        .None => {}
+    }
+}
+
+priv fn cr_handle_text(mut app: CrApp, mut p: pty.Pty, fd: i32, text: [u8], mods_bits: u32, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+    if text.len() == 0u64 { return }
+    if (mods_bits & 2u32) != 0u32 || (mods_bits & 8u32) != 0u32 { return }
+    if app.term.viewport_offset() > 0u64 {
+        app.term.scroll(vt.ScrollTarget.Bottom)
+    }
+    if (mods_bits & 4u32) != 0u32 {
+        let esc: str = "\x1b"
+        cr_pty_write(mut p, fd, std.bytes.of_str(esc))
+    }
+    cr_pty_write(mut p, fd, text)
+    cr_touch(mut app, now_ns)
+}
+
+priv fn cr_mouse_report(mut app: CrApp, mut p: pty.Pty, fd: i32, button: vt.MouseButton, action: vt.MouseAction, col: u64, row: u64, x: u32, y: u32) needs { pty.PtySys, std.os.Libc } {
+    let ev: vt.MouseEvent = vt.MouseEvent {
+        button,
+        action,
+        mods: vt.KeyMods { alt_side: .Either, ..vt.KeyMods.none() },
+        col,
+        row,
+        px_x: x,
+        px_y: y,
+    }
+    let bytes: std.bytes.Bytes = app.term.encode_mouse(ev)
+    if bytes.len() > 0u64 {
+        cr_pty_write(mut p, fd, bytes.view_of())
+    }
+}
+
+priv fn cr_handle_mouse_down(mut app: CrApp, mut p: pty.Pty, fd: i32, x: u32, y: u32, button: u32, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+    let (col, row) = cr_cell_at(app, x, y)
+    let tracking: vt.MouseTracking = app.term.modes().mouse_tracking
+    if !(tracking is vt.MouseTracking.None) {
+        cr_mouse_report(mut app, mut p, fd, cr_mouse_button(button), vt.MouseAction.Press, col, row, x, y)
+        return ()
+    }
+    if button != 1u32 { return }
+    let abs_row: u64 = cr_abs_top(app.term) + row
+    app.sel = CrSel { active: true, anchor_row: abs_row, anchor_col: col, focus_row: abs_row, focus_col: col }
+    app.dragging = true
+    app.dirty = true
+    cr_touch(mut app, now_ns)
+}
+
+priv fn cr_handle_mouse_move(mut app: CrApp, mut p: pty.Pty, fd: i32, x: u32, y: u32, left_down: bool, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+    let (col, row) = cr_cell_at(app, x, y)
+    let tracking: vt.MouseTracking = app.term.modes().mouse_tracking
+    if !(tracking is vt.MouseTracking.None) {
+        if left_down && (tracking is vt.MouseTracking.Button || tracking is vt.MouseTracking.Any) {
+            cr_mouse_report(mut app, mut p, fd, vt.MouseButton.Left, vt.MouseAction.Move, col, row, x, y)
+        }
+        return ()
+    }
+    if !app.dragging { return }
+    let abs_row: u64 = cr_abs_top(app.term) + row
+    if abs_row != app.sel.focus_row || col != app.sel.focus_col {
+        app.sel.focus_row = abs_row
+        app.sel.focus_col = col
+        app.dirty = true
+    }
+    cr_touch(mut app, now_ns)
+}
+
+priv fn cr_handle_mouse_up(mut app: CrApp, mut p: pty.Pty, fd: i32, x: u32, y: u32, button: u32) needs { pty.PtySys, std.os.Libc } {
+    let (col, row) = cr_cell_at(app, x, y)
+    let tracking: vt.MouseTracking = app.term.modes().mouse_tracking
+    if !(tracking is vt.MouseTracking.None) {
+        cr_mouse_report(mut app, mut p, fd, cr_mouse_button(button), vt.MouseAction.Release, col, row, x, y)
+        return ()
+    }
+    if button == 1u32 {
+        app.dragging = false
+    }
+}
+
+priv fn cr_handle_wheel(mut app: CrApp, mut p: pty.Pty, fd: i32, dx: i32, dy: i32, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+    let tracking: vt.MouseTracking = app.term.modes().mouse_tracking
+    if !(tracking is vt.MouseTracking.None) {
+        if dy > 0i32 {
+            cr_mouse_report(mut app, mut p, fd, vt.MouseButton.WheelUp, vt.MouseAction.Press, 0u64, 0u64, 0u32, 0u32)
+        } else if dy < 0i32 {
+            cr_mouse_report(mut app, mut p, fd, vt.MouseButton.WheelDown, vt.MouseAction.Press, 0u64, 0u64, 0u32, 0u32)
+        }
+        return ()
+    }
+    if dy > 0i32 {
+        app.term.scroll(vt.ScrollTarget.Delta(dy.to_i64() * 3i64))
+    } else if dy < 0i32 {
+        app.term.scroll(vt.ScrollTarget.Delta(dy.to_i64() * 3i64))
+    }
+    let _ = dx
+    app.dirty = true
+    cr_touch(mut app, now_ns)
+}
+
+priv fn cr_sync_title(mut app: CrApp) needs { CrNative } {
+    let raw: str = app.term.title()
+    if raw.len() == 0u64 { return }
+    let clean: str = cr_sanitize_title(raw)
+    if clean.len() > 0u64 && clean != app.last_title {
+        CrNative.set_title(clean)
+        app.last_title = clean
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Capture (headless 2x PNG)
+// ---------------------------------------------------------------------------
+
+priv fn cr_capture_init(font_px: u32, mut metrics: [u32]) -> bool needs { CrNative } {
+    CrNative.init(font_px, mut metrics) != 0u64
+}
+
+priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
+    needs { CrNative, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Process }
+{
+    let theme: CrTheme = crimson_theme()
+    let metrics: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
+    let mlen: u64 = 3u64
+    let mv: [u32] = std.buf.slice_mut<u32>(mut metrics, 0u64, mlen)
+    if !cr_capture_init(CR_FONT_PX * 2u32, mut mv) {
+        cr_write_err("crimson: failed to initialize native GPU capture\n")
+        return 1u8
+    }
+    let cw: u32 = metrics.get(0u64)
+    let ch: u32 = metrics.get(1u64)
+    let baseline: u32 = metrics.get(2u64)
+    let pad: u32 = CR_PAD_X * 2u32
+    let cols: u64 = 100u64
+    let rows: u64 = 44u64
+    let w: u32 = cols.to_u32() * cw + pad * 2u32
+    let h: u32 = rows.to_u32() * ch + pad * 2u32
+    if CrNative.open_capture(w, h) == 0u64 {
+        cr_write_err("crimson: failed to open native GPU capture target\n")
+        return 1u8
+    }
+    let term: vt.Terminal = cr_make_term(rows, cols, theme)
+    let cellz: buf<u32> = std.buf.filled<u32>(cols * rows * 4u64, 0u32)
+    if args.cmd is .Some(_) {
+        let opened: Option<pty.Pty> = cr_spawn(args, rows, cols)
+        let .Some(p) = move opened else {
+            cr_write_err("crimson: failed to start command\n")
+            let _ = CrNative.close()
+            return 1u8
+        }
+        let fd: i32 = cr_pty_fd(p)
+        let rx: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65_536u64)
+        let start_ns: u64 = std.sys.Clock.now()
+        let last_rx_ns: u64 = start_ns
+        let saw: bool = false
+        let eof: bool = false
+        let running: bool = true
+        while running {
+            let tnow: u64 = std.sys.Clock.now()
+            if tnow >= start_ns && (tnow - start_ns) >= 3_000_000_000u64 { break }
+            if !eof {
+                let (got, is_eof) = cr_read_available(fd, mut rx)
+                eof = is_eof
+                if got > 0u64 {
+                    term.feed(rx.view_of())
+                    rx.clear()
+                    saw = true
+                    last_rx_ns = tnow
+                }
+            }
+            if eof { break }
+            if saw && tnow >= last_rx_ns && (tnow - last_rx_ns) >= 180_000_000u64 { break }
+            std.sys.Clock.sleep(std.time.millis(3i64))
+        }
+        let _ = p.kill_and_close()
+    } else {
+        term.feed_str(cr_demo_text())
+    }
+    if std.sys.Env.var("CRIMSON_TRACE") is .Some(_) {
+        let dr: u64 = 0u64
+        while dr < rows {
+            cr_trace("row $dr=[${term.row_text(dr).trim()}]")
+            dr += 1u64
+        }
+    }
+    let bg_packed: u32 = theme.bg.pack()
+    let cursor_packed: u32 = theme.cursor.pack()
+    let app: CrApp = CrApp {
+        term: move term,
+        theme,
+        cols,
+        rows,
+        cell_w: cw,
+        cell_h: ch,
+        baseline,
+        pad_x: pad,
+        pad_y: pad,
+        dirty: true,
+        focused: true,
+        cursor_on: true,
+        exited: false,
+        dragging: false,
+        sel: CrSel {},
+        last_title: "",
+    }
+    let cv: [u32] = std.buf.slice_mut<u32>(mut cellz, 0u64, cols * rows * 4u64)
+    cr_build_cells(app, mut cv)
+    let ok_render: u64 = CrNative.render(std.buf.slice<u32>(cellz, 0u64, cols * rows * 4u64), cols, rows, cw, ch, pad, pad, bg_packed, cursor_packed)
+    let ok_save: u64 = if ok_render != 0u64 { CrNative.save_png(std.bytes.of_str(path)) } else { 0u64 }
+    let _ = CrNative.close()
+    if ok_save != 0u64 { 0u8 } else { 1u8 }
+}
+
+// ---------------------------------------------------------------------------
+// Interactive terminal
+// ---------------------------------------------------------------------------
+
+priv fn cr_run_interactive(args: CrArgs) -> u8
+    needs {
+        CrNative, CrWakeSys, pty.PtySys, std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Clock,
+        std.sys.Process, std.sys.Stdio,
+    }
+{
+    let t_boot: u64 = std.sys.Clock.now()
+    let trace_on: bool = std.sys.Env.var("CRIMSON_TRACE") is .Some(_)
+    let theme: CrTheme = crimson_theme()
+    let mbuf: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
+    let mv: [u32] = std.buf.slice_mut<u32>(mut mbuf, 0u64, 3u64)
+    if CrNative.init(CR_FONT_PX, mut mv) == 0u64 {
+        cr_write_err("crimson: failed to initialize fonts\n")
+        return 1u8
+    }
+    let cw: u32 = mbuf.get(0u64)
+    let ch: u32 = mbuf.get(1u64)
+    let baseline: u32 = mbuf.get(2u64)
+    let cols: u64 = CR_DEFAULT_COLS
+    let rows: u64 = CR_DEFAULT_ROWS
+    let win_w: u32 = cols.to_u32() * cw + CR_PAD_X * 2u32
+    let win_h: u32 = rows.to_u32() * ch + CR_PAD_Y * 2u32
+    if CrNative.open(std.bytes.of_str(CR_DEFAULT_TITLE), win_w, win_h, 0u64) == 0u64 {
+        cr_write_err("crimson: failed to open native GPU window\n")
+        return 1u8
+    }
+    if trace_on {
+        let name_buf: buf<u8> = std.buf.filled<u8>(32u64, 0u8)
+        let nv: [u8] = std.buf.slice_mut<u8>(mut name_buf, 0u64, 32u64)
+        let nlen: u64 = CrNative.gpu_info(mut nv)
+        let gpu: str = try {
+            std.text.from_utf8_slice(std.buf.slice<u8>(name_buf, 0u64, nlen))?
+        } catch {
+            std.Malformed { .. } => "unknown",
+        }
+        let open_ms: u64 = (std.sys.Clock.now() - t_boot) / 1_000_000u64
+        cr_trace("gpu=$gpu cell=${cw}x${ch} baseline=$baseline open_ms=$open_ms")
+    }
+
+    let opened: Option<pty.Pty> = cr_spawn(args, rows, cols)
+    let .Some(pt) = move opened else {
+        cr_write_err("crimson: failed to start shell\n")
+        let _ = CrNative.close()
+        return 1u8
+    }
+    let pty_fd: i32 = cr_pty_fd(pt)
+    let term: vt.Terminal = cr_make_term(rows, cols, theme)
+
+    if std.sys.Env.var("CRIMSON_TRACE") is .Some(_) {
+        let dr: u64 = 0u64
+        while dr < rows {
+            cr_trace("row $dr=[${term.row_text(dr).trim()}]")
+            dr += 1u64
+        }
+    }
+    let app: CrApp = CrApp {
+        term: move term,
+        theme,
+        cols,
+        rows,
+        cell_w: cw,
+        cell_h: ch,
+        baseline,
+        pad_x: CR_PAD_X,
+        pad_y: CR_PAD_Y,
+        dirty: true,
+        focused: true,
+        cursor_on: true,
+        exited: false,
+        dragging: false,
+        sel: CrSel {},
+        last_title: "",
+    }
+    if args.demo {
+        app.term.feed_str(cr_demo_text())
+        app.dirty = true
+    }
+
+    let cells: Vec<u32> = Vec.filled<u32>(app.cols * app.rows * 4u64, 0u32)
+    let ev_words: buf<u32> = std.buf.filled<u32>(CR_EVENT_SLOTS * CR_EVENT_WORDS, 0u32)
+    let ch_out: std.sync.Channel<Vec<u8>> = std.sync.Channel.unbounded<Vec<u8>>()
+    let sink: std.sync.Sink<Vec<u8>> = ch_out.sink()
+    let stop: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.new_atomic<u32>(0u32)
+    let wake_pending: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.new_atomic<u32>(0u32)
+    let actions: Vec<u8> = Vec.new<u8>()
 
     scope {
         let worker = fork {
-            cr_pty_reader(pty_fd, host_handle, sink.share(), stop.share())
+            cr_pty_reader(pty_fd, sink.share(), stop.share(), wake_pending.share())
         }
         let open = true
-        let exited = false
         let first_frame = true
-        let ptr_x: f32 = 0.0
-        let ptr_y: f32 = 0.0
-        let last_cursor: ui.PointerCursor = ui.PointerCursor.Default
+        let input_dirty = false
+        let has_presented = false
+        let last_present_ns: u64 = 0u64
+        let cursor_on = true
+        let next_blink_ns: u64 = t_boot + CR_BLINK_NS
+        let rows_now: u64 = app.rows
+        let cols_now: u64 = app.cols
+        let noticed = false
 
         while open {
             let now: u64 = std.sys.Clock.now()
-            // 1. Drain every PTY chunk queued by the reader thread, feeding without publishing
-            //    until the whole burst is in, then publish one snapshot.
+
+            // 1. Drain every PTY chunk queued by the reader thread.
             let got_data = false
             let closed = false
-            if !exited {
+            let batch_chunks: u64 = 0u64
+            let batch_bytes: u64 = 0u64
+            if !app.exited {
+                wake_pending.with(|a: std.sync.Atomic<u32>| -> () { a.store(0u32, std.sync.Ordering.Release) })
                 loop {
-                    match ch.try_recv() {
+                    match ch_out.try_recv() {
                         .Ok(chunk) => {
                             if chunk.len() == 0u64 {
-                                exited = true
+                                app.exited = true
                                 break
                             }
-                            app.pane.feed_local_deferred(chunk.view_of(), now, kitty_limits, mut actions)
+                            app.term.feed(chunk.view_of())
+                            batch_chunks += 1u64
+                            batch_bytes += chunk.len()
                             got_data = true
                         }
                         .Err(.Empty) => break,
@@ -678,134 +1045,177 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                     }
                 }
             }
-            if (closed || (!got_data && exited)) && !exited {
-                cr_feed_notice(mut app.pane, now, mut actions)
+            if closed && !app.exited {
+                app.exited = true
+            }
+            if app.exited && !noticed {
+                noticed = true
+                app.term.feed_str("\r\n\x1b[1;38;2;220;20;60m[process exited — press Enter to close]\x1b[0m\r\n")
+                app.dirty = true
             }
             if got_data {
-                app.pane.flush_snapshot()
+                cr_sync_title(mut app)
+                cursor_on = true
+                next_blink_ns = now + CR_BLINK_NS
+                app.dirty = true
                 if trace_on {
-                    let dump: str = ""
-                    let dr: u64 = 0u64
-                    while dr < 4u64 && dr < app.pane.term.rows() {
-                        dump.push(" | r$dr=[")
-                        dump.push(app.pane.term.row_text(dr).trim())
-                        dump.push("]")
-                        dr += 1u64
-                    }
-                    cr_trace(true, std.text.concat("pty batch published;", dump))
+                    cr_trace("pty batch chunks=$batch_chunks bytes=$batch_bytes")
                 }
             }
-            app.pane.tick(now, mut actions)
-            let _ = cr_apply_actions(mut actions, mut session, sh, now, mut app.pane, trace_on)
-            cr_flush_session_tx(mut session)
-            if trace_on && got_data {
-                cr_trace(true, "snap rows=${app.pane.snap.rows.len()} dirty=${app.pane.snap.dirty} pane_dirty=${app.pane.dirty} pending=${app.pane.has_pending_snapshot()} sync_hold=${app.pane.sync_hold_since_ns.is_some()} term_sync=${app.pane.term.modes().sync_output}")
-            }
 
-            // 2. Publish a GPU frame when the pane is dirty. `Scene` memoizes its view, so an
-            //    external mutation (PTY feed, tick, input) must invalidate it before stepping.
-            let pending_media: bool = app.pane.has_pending_media_sync()
-            if pending_media {
-                app.pane.sync_gpu_media(mut sh)
+            // 2. Cursor blink.
+            if now >= next_blink_ns {
+                if app.focused {
+                    cursor_on = !cursor_on
+                } else {
+                    cursor_on = true
+                }
+                next_blink_ns = now + CR_BLINK_NS
+                app.dirty = true
             }
-            let need_draw: bool = app.pane.dirty || first_frame
-            if need_draw {
-                app.pane.dirty = false
+            app.cursor_on = cursor_on
+
+            // 3. Present a frame: user input bypasses the burst ceiling; PTY-driven repaints are
+            //    coalesced to CR_FRAME_MIN_NS so sustained output never stalls present.
+            let need_draw: bool = app.dirty || first_frame || input_dirty
+            let now_frame: u64 = std.sys.Clock.now()
+            let frame_due: bool = first_frame || !has_presented || input_dirty || now_frame >= last_present_ns + CR_FRAME_MIN_NS
+            if need_draw && frame_due {
+                app.dirty = false
                 first_frame = false
-                scene.invalidate()
-                let kind: ui.engine.FrameKind = scene.step_host_with(app, mut sh, cr_draw)
-                if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() {
-                    let rc: u64 = sh.present(mut scene, kind, scene.wants_frame())
-                    if trace_on {
-                        cr_trace(true, "present rc=$rc snap_rows=${app.pane.snap.rows.len()}")
-                    }
+                input_dirty = false
+                let n4: u64 = app.cols * app.rows * 4u64
+                if n4 > cells.len() {
+                    cells = Vec.filled<u32>(n4, 0u32)
                 }
-                let cur: ui.PointerCursor = if app.pane.hover is .Some(_) { ui.PointerCursor.Pointer } else { ui.PointerCursor.Text }
-                if cur != last_cursor {
-                    last_cursor = cur
-                    let _ = sh.set_cursor(cur)
+                let tb0: u64 = std.sys.Clock.now()
+                let cv: [u32] = cells.items.slice_mut(0u64, app.cols * app.rows * 4u64)
+                cr_build_cells(app, mut cv)
+                let t0: u64 = std.sys.Clock.now()
+                let ok: u64 = CrNative.render(
+                    cells.view_of(), app.cols, app.rows,
+                    app.cell_w, app.cell_h, app.pad_x, app.pad_y, app.theme.bg.pack(), app.theme.cursor.pack(),
+                )
+                let t1: u64 = std.sys.Clock.now()
+                has_presented = true
+                last_present_ns = t1
+                if trace_on {
+                    let build_us: u64 = if t0 >= tb0 { (t0 - tb0) / 1000u64 } else { 0u64 }
+                    let pres_us: u64 = if t1 >= t0 { (t1 - t0) / 1000u64 } else { 0u64 }
+                    let first_ms: u64 = if t1 >= t_boot { (t1 - t_boot) / 1_000_000u64 } else { 0u64 }
+                    cr_trace("frame build_us=$build_us render_us=$pres_us ok=$ok since_boot_ms=$first_ms cols=${app.cols} rows=${app.rows}")
                 }
-            } else if sh.has_pending_submit() {
-                let kind: ui.engine.FrameKind = scene.step_host_with(app, mut sh, cr_draw)
-                let _ = sh.present(mut scene, kind, scene.wants_frame())
             }
 
-            // 3. Sleep until host input, the PTY wake, or the next pane deadline.
-            let busy: bool = got_data || app.pane.dirty || first_frame || sh.has_pending_submit() || app.pane.has_pending_media_sync()
-            let wait_ms: u64 = cr_wait_ms(app.pane, std.sys.Clock.now(), busy)
-            let count: u64 = {
-                let dst: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, CR_EVENT_BUF_CAP)
-                sh.poll(wait_ms, mut dst)
+            // 4. Wait for host input, a PTY wake, or the next blink/frame deadline.
+            let now_wait: u64 = std.sys.Clock.now()
+            let still_dirty: bool = app.dirty || first_frame || input_dirty
+            let draw_now: bool = first_frame || !has_presented || input_dirty || now_wait >= last_present_ns + CR_FRAME_MIN_NS
+                    let wait_ms: u64 = if still_dirty && !draw_now {
+                let due_ns: u64 = last_present_ns + CR_FRAME_MIN_NS
+                let rem_ns: u64 = if due_ns > now_wait { due_ns - now_wait } else { 0u64 }
+                let ms: u64 = (rem_ns + 999_999u64) / 1_000_000u64
+                if ms < 1u64 { 1u64 } else { ms }
+            } else {
+                let blink_rem: u64 = if next_blink_ns > now_wait { (next_blink_ns - now_wait + 999_999u64) / 1_000_000u64 } else { 0u64 }
+                if blink_rem == 0u64 { 0u64 } else if blink_rem > CR_MAX_WAIT_MS { CR_MAX_WAIT_MS } else { blink_rem }
             }
-            if trace_on && count > 0u64 { cr_trace(trace_on, "poll wait=$wait_ms -> $count events") }
+            let evs: [u32] = std.buf.slice_mut<u32>(mut ev_words, 0u64, CR_EVENT_SLOTS * CR_EVENT_WORDS)
+            let count: u64 = CrNative.wait_events(mut evs, wait_ms.to_u32())
 
-            // 4. Route host events into the pane.
-            let i: u64 = 0u64
-            while i < count && open {
-                let ev: ui.engine.HostEvent = ev_buf.get(i)
-                i += 1u64
-                if ev.kind == CR_EV_PTY_WAKE {
-                    continue
+            // 5. Route host events.
+            let ei: u64 = 0u64
+            while ei < count && open {
+                let base: u64 = ei * CR_EVENT_WORDS
+                ei += 1u64
+                let ek: u32 = ev_words.get(base)
+                let ea: u32 = ev_words.get(base + 1u64)
+                let eb: u32 = ev_words.get(base + 2u64)
+                let ec: u32 = ev_words.get(base + 3u64)
+                let ed: u32 = ev_words.get(base + 4u64)
+                if trace_on {
+                    cr_trace("ev kind=$ek a=$ea b=$eb c=$ec d=$ed")
                 }
-                cr_trace(trace_on, "ev kind=${ev.kind} mods=${ev.mods} a=${ev.a} b=${ev.b}")
-                if ev.kind == ui.engine.EV_QUIT {
+                if ek == CR_EV_QUIT {
                     open = false
                     break
                 }
                 let ev_now: u64 = std.sys.Clock.now()
-                if exited && ev.kind == ui.engine.EV_KEY && (ev.a == ui.engine.HOST_KEY_ENTER || ev.a == ui.engine.HOST_KEY_ESCAPE) {
+                if app.exited && ek == CR_EV_KEYDOWN && (ea == 1u32 || ea == 4u32) {
                     open = false
                     break
                 }
-                if ev.kind == ui.engine.EV_RESIZE {
-                    let w: f32 = ev.a.to_f32() / 16.0
-                    let h: f32 = ev.b.to_f32() / 16.0
-                    if w > 0.0 && h > 0.0 {
-                        app.win_w = w
-                        app.win_h = h
-                        app.pane.dirty = true
-                        let next_scale: f32 = cr_window_scale(sh, false)
-                        if next_scale != app.pane.metrics.scale_factor {
-                            app.pane.set_metrics(ui.terminal.CellMetrics { scale_factor: next_scale, ..app.pane.metrics }, CR_FONT_SIZE_PT)
-                        }
-                        scene.input_with(mut app, ui.Input.Resize { width: w, height: h }, cr_draw, cr_on)
+                if ek == CR_EV_RESIZE {
+                    let w: u32 = ea
+                    let h: u32 = eb
+                    let new_cols: u64 = if w > CR_PAD_X * 2u32 { ((w - CR_PAD_X * 2u32) / app.cell_w).to_u64() } else { 1u64 }
+                    let new_rows: u64 = if h > CR_PAD_Y * 2u32 { ((h - CR_PAD_Y * 2u32) / app.cell_h).to_u64() } else { 1u64 }
+                    if new_cols != app.cols || new_rows != app.rows {
+                        app.cols = new_cols
+                        app.rows = new_rows
+                        app.sel.active = false
+                        app.dragging = false
+                        app.term.resize(new_rows, new_cols)
+                        cr_pty_resize(pt, new_rows, new_cols)
+                        app.dirty = true
+                        input_dirty = true
                     }
-                } else if ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_UP {
-                    ptr_x = ev.a.to_f32() / 16.0
-                    ptr_y = ev.b.to_f32() / 16.0
-                }
-                let ime_text: str = cr_read_ime(sh, ev.kind, mut ime_buf)
-                let input_ctx: ui.terminal.InputContext = ui.terminal.InputContext {
-                    overlay_open: !(app.pane.overlay is ui.terminal.Overlay.None),
-                    has_selection: app.pane.selection is .Some(_),
-                    platform,
-                }
-                let pane_ev: ui.engine.HostEvent = ui.engine.HostEvent { t_ns: ev_now, ..ev }
-                let maybe_input: Option<ui.terminal.PaneInput> = ui.terminal.translate_host_event(pane_ev, app.pane.metrics, app.pane.term.size(), ptr_x, ptr_y, input_ctx, ime_text, mut tracker)
-                if maybe_input is .Some(inp) {
-                    app.pane.handle_input(inp, ev_now, mut actions)
-                    cr_trace(trace_on, "pane actions=${actions.len()}")
-                    let _ = cr_apply_actions(mut actions, mut session, sh, ev_now, mut app.pane, trace_on)
-                    cr_flush_session_tx(mut session)
-                } else {
-                    cr_trace(trace_on, "event ignored by translate_host_event")
+                } else if ek == CR_EV_KEYDOWN {
+                    cr_handle_key(mut app, mut pt, pty_fd, ea, eb, ec, ed != 0u32, ev_now)
+                    input_dirty = true
+                } else if ek == CR_EV_TEXT {
+                    let text: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
+                    let bi: u64 = 0u64
+                    while bi < 16u64 {
+                        let word: u32 = ev_words.get(base + 5u64 + bi / 4u64)
+                        let shift: u32 = (bi % 4u64).to_u32() * 8u32
+                        let byte_v: u8 = ((word >> shift) & 0xFFu32).to_u8()
+                        if byte_v == 0u8 { break }
+                        text.push_byte(byte_v)
+                        bi += 1u64
+                    }
+                    if text.len() > 0u64 {
+                        cr_handle_text(mut app, mut pt, pty_fd, text.view_of(), ec, ev_now)
+                        input_dirty = true
+                    }
+                } else if ek == CR_EV_MOUSEDOWN {
+                    cr_handle_mouse_down(mut app, mut pt, pty_fd, ea, eb, ec, ev_now)
+                    input_dirty = true
+                } else if ek == CR_EV_MOUSEMOVE {
+                    cr_handle_mouse_move(mut app, mut pt, pty_fd, ea, eb, ec != 0u32, ev_now)
+                    input_dirty = true
+                } else if ek == CR_EV_MOUSEUP {
+                    cr_handle_mouse_up(mut app, mut pt, pty_fd, ea, eb, ec)
+                    input_dirty = true
+                } else if ek == CR_EV_WHEEL {
+                    cr_handle_wheel(mut app, mut pt, pty_fd, ea.to_i32(), eb.to_i32(), ev_now)
+                    input_dirty = true
+                } else if ek == CR_EV_FOCUS {
+                    app.focused = ea != 0u32
+                    if app.focused {
+                        cursor_on = true
+                        next_blink_ns = ev_now + CR_BLINK_NS
+                    } else {
+                        cursor_on = true
+                    }
+                    app.dirty = true
                 }
             }
+            let _ = rows_now
+            let _ = cols_now
+            let _ = actions
         }
 
-        // 5. Shut down: stop the reader, close the PTY (which unblocks its poll), then let the
-        //    enclosing scope join the worker.
         stop.with(|a: std.sync.Atomic<u32>| -> () { a.store(1u32, std.sync.Ordering.Release) })
-        let _ = session.kill_and_close()
+        let _ = pt.kill_and_close()
         std.tasks.Task.join_ok(move worker)
     }
 
-    app.pane.release_gpu_media(mut sh)
     std.sync.Sink.release<Vec<u8>>(move sink)
-    std.sync.Channel.release<Vec<u8>>(move ch)
+    std.sync.Channel.release<Vec<u8>>(move ch_out)
     std.sync.Shared.release_atomic<u32>(move stop)
-    scene.close()
-    sh.close()
+    std.sync.Shared.release_atomic<u32>(move wake_pending)
+    let _ = CrNative.close()
     0u8
 }
 
@@ -815,9 +1225,8 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 
 priv fn cr_run(args: CrArgs) -> u8
     needs {
-        ui.WindowHost, pty.PtySys, ui.terminal.KittyTransferSys, CrHostPostSys,
-        std.tasks.Tasks, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Process,
-        std.sys.Stdio,
+        CrNative, CrWakeSys, pty.PtySys, std.tasks.Tasks, std.os.Libc, std.sys.Env,
+        std.sys.Clock, std.sys.Process, std.sys.Stdio,
     }
 {
     if args.error is .Some(msg) {
@@ -834,10 +1243,7 @@ priv fn cr_run(args: CrArgs) -> u8
         return 0u8
     }
     if args.screenshot is .Some(path) {
-        if args.cmd is .Some(_) {
-            return cr_run_headless_session(args, path)
-        }
-        return cr_run_headless(args, path)
+        return cr_run_screenshot(args, path)
     }
     cr_run_interactive(args)
 }
@@ -845,21 +1251,13 @@ priv fn cr_run(args: CrArgs) -> u8
 pub fn main() -> u8 {
     provide {
         std.sys.SystemEnv,
-        std.sys.FsSys,
-        std.sys.SystemFs,
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
-        std.sys.Poll.Live,
-        std.sys.Random.Live,
-        std.sys.TlsRoots.Live,
-        std.sys.Dns.Live,
         std.os.Libc,
         pty.PtySys,
-        ui.terminal.KittyTransferSys,
-        ui.WindowHost,
-        CrHostPostSys,
+        CrNative,
+        CrWakeSys,
         std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         std.sys.Process.ignore_sigpipe()

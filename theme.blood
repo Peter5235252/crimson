@@ -2,53 +2,123 @@
 /// colour output stays legible while the whole terminal reads as Blood.
 namespace crimson
 
+/// One 8-bit sRGB colour channel triple.
+@derive(Copy, Eq, Hash, Show)
+pub struct CrRgb {
+    r: u8,
+    g: u8,
+    b: u8,
+}
+
+/// Complete terminal palette for the native renderer.
+pub struct CrTheme {
+    fg: CrRgb,
+    bg: CrRgb,
+    cursor: CrRgb,
+    cursor_text: CrRgb,
+    selection_bg: CrRgb,
+    selection_alpha: f32,
+    match_bg: CrRgb,
+    active_match_bg: CrRgb,
+    link_color: CrRgb,
+    ansi: [CrRgb; 16],
+}
+
 /// Classic CSS crimson, `#DC143C`. Used for the cursor and ANSI red.
-pub const CRIMSON: ui.terminal.Srgb = ui.terminal.Srgb { r: 220u8, g: 20u8, b: 60u8 }
+pub const CRIMSON: CrRgb = CrRgb { r: 220u8, g: 20u8, b: 60u8 }
 
 /// Pure black ground.
-pub const GROUND: ui.terminal.Srgb = ui.terminal.Srgb { r: 0u8, g: 0u8, b: 0u8 }
+pub const GROUND: CrRgb = CrRgb { r: 0u8, g: 0u8, b: 0u8 }
 
 /// Bright crimson ink for default text: `#F02D4A`, 5.2:1 contrast on black.
-pub const INK: ui.terminal.Srgb = ui.terminal.Srgb { r: 240u8, g: 45u8, b: 74u8 }
+pub const INK: CrRgb = CrRgb { r: 240u8, g: 45u8, b: 74u8 }
 
-priv fn srgb(r: u8, g: u8, b: u8) -> ui.terminal.Srgb {
-    ui.terminal.Srgb { r, g, b }
+priv fn rgb(r: u8, g: u8, b: u8) -> CrRgb {
+    CrRgb { r, g, b }
+}
+
+/// Packs a colour into `0xRRGGBB` for the native renderer's cell words.
+pub fn CrRgb.pack(c: CrRgb) -> u32 {
+    c.r.to_u32() * 65536u32 + c.g.to_u32() * 256u32 + c.b.to_u32()
+}
+
+/// Blends `a` toward `b` by `t` (0..1).
+pub fn CrRgb.mix(a: CrRgb, b: CrRgb, t: f32) -> CrRgb {
+    let tt: f32 = if t < 0.0 { 0.0 } else if t > 1.0 { 1.0 } else { t }
+    let inv: u32 = (1000.0 - tt * 1000.0).to_u32()
+    let fw: u32 = (tt * 1000.0).to_u32()
+    let r: u32 = (a.r.to_u32() * inv + b.r.to_u32() * fw) / 1000u32
+    let g: u32 = (a.g.to_u32() * inv + b.g.to_u32() * fw) / 1000u32
+    let bl: u32 = (a.b.to_u32() * inv + b.b.to_u32() * fw) / 1000u32
+    CrRgb { r: r.to_u8(), g: g.to_u8(), b: bl.to_u8() }
+}
+
+/// xterm 6x6x6 colour-cube level for an index 0..5.
+fn cube_level(n: u32) -> u8 {
+    if n == 0u32 { 0u8 } else { (55u32 + 40u32 * n).to_u8() }
+}
+
+/// xterm 256-colour index -> sRGB: 0..15 from the Crimson ANSI table, 16..231 from the 6x6x6
+/// cube, 232..255 from the 24-step grey ramp.
+pub fn CrTheme.indexed(t: CrTheme, idx: u8) -> CrRgb {
+    if idx < 16u8 {
+        t.ansi[idx.to_u64()]
+    } else if idx < 232u8 {
+        let n: u32 = idx.to_u32() - 16u32
+        CrRgb {
+            r: cube_level(n / 36u32),
+            g: cube_level((n / 6u32) % 6u32),
+            b: cube_level(n % 6u32),
+        }
+    } else {
+        let v: u32 = 8u32 + (idx.to_u32() - 232u32) * 10u32
+        rgb(v.to_u8(), v.to_u8(), v.to_u8())
+    }
+}
+
+/// Resolves a `vt.Color` against the palette.
+pub fn CrTheme.resolve(t: CrTheme, color: vt.Color, fallback: CrRgb) -> CrRgb {
+    match color {
+        .Default => fallback,
+        .Indexed(idx) => t.indexed(idx),
+        .Rgb { r, g, b } => CrRgb { r, g, b },
+    }
 }
 
 /// The Crimson theme: crimson text on a black ground.
-pub fn crimson_theme() -> ui.terminal.Theme {
-    ui.terminal.Theme {
+pub fn crimson_theme() -> CrTheme {
+    CrTheme {
         fg: INK,
         bg: GROUND,
         cursor: CRIMSON,
         cursor_text: GROUND,
-        selection_bg: srgb(122u8, 16u8, 40u8),
+        selection_bg: rgb(122u8, 16u8, 40u8),
         selection_alpha: 0.62,
-        match_bg: srgb(74u8, 22u8, 34u8),
-        active_match_bg: srgb(196u8, 36u8, 62u8),
-        link_color: srgb(255u8, 112u8, 134u8),
+        match_bg: rgb(74u8, 22u8, 34u8),
+        active_match_bg: rgb(196u8, 36u8, 62u8),
+        link_color: rgb(255u8, 112u8, 134u8),
         ansi: [
-            srgb(18u8, 8u8, 10u8),     // 0  black (warm)
-            srgb(220u8, 20u8, 60u8),   // 1  red — crimson
-            srgb(122u8, 150u8, 112u8), // 2  green — sage
-            srgb(218u8, 165u8, 75u8),  // 3  yellow — amber
-            srgb(110u8, 140u8, 180u8), // 4  blue — steel
-            srgb(178u8, 108u8, 148u8), // 5  magenta — dusty rose
-            srgb(95u8, 160u8, 165u8),  // 6  cyan — teal
-            srgb(216u8, 190u8, 196u8), // 7  white — pale rose
-            srgb(104u8, 72u8, 80u8),   // 8  bright black
-            srgb(255u8, 72u8, 98u8),   // 9  bright red — crimson glow
-            srgb(154u8, 190u8, 140u8), // 10 bright green
-            srgb(240u8, 200u8, 110u8), // 11 bright yellow
-            srgb(140u8, 175u8, 220u8), // 12 bright blue
-            srgb(214u8, 150u8, 184u8), // 13 bright magenta
-            srgb(125u8, 200u8, 205u8), // 14 bright cyan
-            srgb(255u8, 235u8, 238u8), // 15 bright white — near white rose
+            rgb(18u8, 8u8, 10u8),     // 0  black (warm)
+            rgb(220u8, 20u8, 60u8),   // 1  red - crimson
+            rgb(122u8, 150u8, 112u8), // 2  green - sage
+            rgb(218u8, 165u8, 75u8),  // 3  yellow - amber
+            rgb(110u8, 140u8, 180u8), // 4  blue - steel
+            rgb(178u8, 108u8, 148u8), // 5  magenta - dusty rose
+            rgb(95u8, 160u8, 165u8),  // 6  cyan - teal
+            rgb(216u8, 190u8, 196u8), // 7  white - pale rose
+            rgb(104u8, 72u8, 80u8),   // 8  bright black
+            rgb(255u8, 72u8, 98u8),   // 9  bright red - crimson glow
+            rgb(154u8, 190u8, 140u8), // 10 bright green
+            rgb(240u8, 200u8, 110u8), // 11 bright yellow
+            rgb(140u8, 175u8, 220u8), // 12 bright blue
+            rgb(214u8, 150u8, 184u8), // 13 bright magenta
+            rgb(125u8, 200u8, 205u8), // 14 bright cyan
+            rgb(255u8, 235u8, 238u8), // 15 bright white - near white rose
         ],
     }
 }
 
-/// One-line identity for `--version` and the demo banner.
+/// One-line identity for `--version`.
 pub fn crimson_tagline() -> str {
-    "crimson 0.1.0 — written in Anomaly's Blood · zero GC · GPU-rendered"
+    "crimson 0.2.0 — written in Anomaly's Blood · zero GC · native Vulkan/Metal/D3D12"
 }

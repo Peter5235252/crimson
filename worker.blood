@@ -3,19 +3,27 @@
 /// unbounded channel, and wakes `Window.poll` with `blood_ui_post_event`.
 namespace crimson
 
-/// Wake event posted to the UI window when the reader has queued PTY bytes (or EOF).
-pub const CR_EV_PTY_WAKE: u32 = 0x4002u32
-
-/// Thread-safe, ABA-guarded wake entry. `ui.WindowHost` stays UI-thread-only on purpose.
-shareable extern service CrHostPostSys {
-    fn post_event(host: u64, kind: u64, mods: u64, a: i64, b: i64) -> u64 = "blood_ui_post_event"
+/// Thread-safe wake into SDL's event queue (`SDL_PushEvent`), so the background PTY reader can
+/// interrupt the UI thread's `SDL_WaitEventTimeout` without touching window state.
+shareable extern service CrWakeSys {
+    fn wake() -> u64 = "cr_wake";
 }
 
 priv const cr_READ_CHUNK: u64 = 65_536u64
 priv const cr_POLL_TIMEOUT_MS: i32 = 50i32
 
-priv fn cr_post_wake(host: u64) -> bool needs { CrHostPostSys } {
-    host != 0u64 && CrHostPostSys.post_event(host, CR_EV_PTY_WAKE.to_u64(), 0u64, 0i64, 0i64) != 0u64
+/// Posts one wake for the current burst. `wake_pending` coalesces repeated batches: while a
+/// posted wake is still unconsumed the reader does not enqueue another inbox event. The UI thread
+/// clears the flag *before* draining the channel, so a batch pushed after its last `try_recv`
+/// always posts a fresh wake (no lost wakeups).
+priv fn cr_wake_ui(wake_pending: view std.sync.Shared<std.sync.Atomic<u32>>) needs { CrWakeSys } {
+    let post: bool = wake_pending.with(|a: std.sync.Atomic<u32>| -> bool {
+        let (_, swapped) = a.compare_exchange(0u32, 1u32, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
+        swapped
+    })
+    if post {
+        let _ = CrWakeSys.wake()
+    }
 }
 
 priv fn cr_stop_requested(stop: view std.sync.Shared<std.sync.Atomic<u32>>) -> bool {
@@ -27,15 +35,16 @@ priv fn cr_stop_requested(stop: view std.sync.Shared<std.sync.Atomic<u32>>) -> b
 /// Reads the PTY until EOF or shutdown. An empty chunk is the EOF sentinel for the UI thread.
 priv fn cr_pty_reader(
     fd: i32,
-    host: u64,
     move sink: std.sync.Sink<Vec<u8>>,
     move stop: std.sync.Shared<std.sync.Atomic<u32>>,
-) needs { CrHostPostSys, std.os.Libc } {
+    move wake_pending: std.sync.Shared<std.sync.Atomic<u32>>,
+) needs { CrWakeSys, std.os.Libc } {
     defer std.sync.Shared.release_atomic<u32>(move stop)
+    defer std.sync.Shared.release_atomic<u32>(move wake_pending)
     defer std.sync.Sink.release<Vec<u8>>(move sink)
     if fd < 0i32 {
         let _ = sink.try_send(Vec.new<u8>())
-        let _ = cr_post_wake(host)
+        cr_wake_ui(wake_pending)
         return ()
     }
     let scratch: buf<u8> = std.buf.filled<u8>(cr_READ_CHUNK, 0u8)
@@ -105,10 +114,10 @@ priv fn cr_pty_reader(
         }
         if eof {
             let _ = sink.try_send(Vec.new<u8>())
-            let _ = cr_post_wake(host)
+            cr_wake_ui(wake_pending)
             running = false
         } else if sent {
-            let _ = cr_post_wake(host)
+            cr_wake_ui(wake_pending)
         }
     }
 }

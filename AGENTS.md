@@ -1,37 +1,45 @@
 # Crimson — working notes
 
-A GPU terminal in Blood (`namespace crimson`), built on the first-party `pkg/ui`, `pkg/vt`,
-`pkg/ui/terminal`, and `pkg/pty` packages pinned by `package.lock` (toolchain `0.0.19`).
+A GPU terminal in Blood (`namespace crimson`), written in Anomaly's Blood. Emulation is the
+first-party pure-Blood `pkg/vt`; the PTY is `pkg/pty`; rendering is platform-native GPU code in
+`native/` (Vulkan on Linux, Metal on macOS, D3D12 on Windows). No WebGPU, no wgpu-native.
 
 ## Build and verify
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-export BLOOD_CC="$PWD/tools/wgpu-cc"     # wgpu-native C wrapper; required for any native build/test
 blood check
 blood test
-blood lint                               # ignore warnings from .blood/pkgs/*; our files must be clean
-./build.sh                               # blood build crimson.main -o bin/crimson
+blood lint                         # ignore warnings from .blood/pkgs/*; our files must be clean
+./build.sh                         # blood build crimson.main -o bin/crimson
 ```
 
-Linux needs wgpu-native v29 in `/usr/local` (`include/webgpu/`, `lib/libwgpu_native.so`).
-Headless checks:
+Linux deps: clang, `sdl2`, a Vulkan driver, `freetype2`, `zlib`; Vulkan headers are vendored in
+`native/third_party/vulkan`. Screenshots (offscreen native GPU render, no window needed):
 
 ```sh
 ./bin/crimson --screenshot /tmp/showcase.png
 ./bin/crimson --screenshot /tmp/shell.png --cmd "printf 'hello\n'"
+CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, frame timings
 ```
 
-## Conventions
+## Blood rules (see SKILL.md in this directory)
 
-- Blood syntax only: `let` is mutable (no `let mut`), `Option`/`Result` as `.Some`/`.None`/`.Ok`/
-  `.Err`, failures via `try { f()? } catch { E { .. } => ... }`, `priv` for internal items, `pub`
-  for exported ones.
-- `theme.blood` is pure data; keep palette changes there and cover them in `theme_tests.blood`.
-- `main.blood` owns the UI thread and the `LocalSession`; `worker.blood` only reads the PTY master
-  fd, pushes chunks into the channel, and posts `CR_EV_PTY_WAKE` via `CrHostPostSys`.
-- Keep the hot path batched: `feed_local_deferred` per chunk, one `flush_snapshot()` per burst.
-- No new `needs` without wiring the matching `provide` entries in `main` and the `grants`/`deps`
-  in `package.blood`.
+- `let` is mutable (no `let mut`), `Option`/`Result` as `.Some`/`.None`/`.Ok`/`.Err`, failures via
+  `try { f()? } catch { E { .. } => ... }`, `priv` for internal items, `pub` for exported ones.
+- `//` and `///` comments only; no block comments. `mut` parameters are declared `mut x: T` and
+  called with `mut x`; ownership is `move x: T` / `f(move x)`.
+- FFI slice args `[T]` / `mut [T]` pass `(ptr, len)`; C prototypes in `native/` must include the
+  matching length parameter right after the pointer.
+- Keep `theme.blood` pure data/maths and cover changes in `theme_tests.blood`.
 
-See `README.md` for the architecture and screenshots.
+## Native layout
+
+- `main.blood`: CLI, cell-grid builder (`cr_build_cells` → 4 u32 words per cell), input, frames.
+- `worker.blood`: background PTY reader; calls `CrWakeSys.wake()` (`cr_wake` → `SDL_PushEvent`).
+- `native/cr_host.c`: SDL2 window/events/clipboard, FreeType atlas, quad builder, PNG capture.
+- `native/cr_gpu_vulkan.c` (verified), `native/cr_gpu_metal.m`, `native/cr_gpu_d3d12.c`.
+- GPU interface in `native/cr_gpu.h`: init, upload_atlas, present, shutdown, drawable_size.
+- Cell flag/event constants are duplicated in `main.blood` and `native/cr_host.c`; keep them in sync.
+- Shader edits: run `tools/gen-vulkan-shaders.sh` (needs `glslc`) to regenerate
+  `native/cr_vulkan_shaders.h`.

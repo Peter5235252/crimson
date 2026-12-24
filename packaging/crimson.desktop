@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Crimson
+GenericName=Terminal
+Comment=GPU-accelerated terminal written in Anomaly's Blood (native Vulkan/Metal/D3D12)
+Exec=/home/csemanpeter/Projektek/crimson/bin/crimson
+Icon=crimson
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupNotify=true
+StartupWMClass=crimson

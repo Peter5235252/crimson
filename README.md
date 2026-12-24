@@ -1,88 +1,82 @@
-# Crimson
+<p align="center">
+  <img src="assets/crimson-logo.png" width="180" alt="Crimson logo: a stylized blood-red C with a droplet on a dark rounded square">
+</p>
 
-**A GPU-accelerated, zero-GC terminal written in [Blood](https://github.com/anomalyco/blood) — Anomaly's systems programming language.**
+<h1 align="center">Crimson</h1>
 
-![Written in Blood](https://img.shields.io/badge/written%20in-Anomaly%27s%20Blood-DC143C?style=for-the-badge)
+<p align="center"><strong>A GPU-accelerated, zero-GC terminal written in <a href="https://github.com/anomalyco/blood">Blood</a> — Anomaly's systems programming language.</strong></p>
+
+<p align="center">
+  <a href="https://github.com/Peter5235252/crimson"><img alt="Written in Blood" src="https://img.shields.io/badge/written%20in-Anomaly%27s%20Blood-DC143C?style=for-the-badge"></a>
+  <img alt="Renderer" src="https://img.shields.io/badge/renderer-Vulkan%20%C2%B7%20Metal%20%C2%B7%20D3D12-8E0B23?style=for-the-badge">
+</p>
 
 Every line of Crimson is Blood: the app, the PTY reader thread, the event loop, the theme, and the
-tests. It is built directly on Anomaly's first-party Blood packages (`pkg/ui`, `pkg/vt`,
-`pkg/ui/terminal`, `pkg/pty`), with no Rust, C++, or other host application code.
+tests. Emulation is Anomaly's pure-Blood `pkg/vt` VT500/xterm core and the PTY is `pkg/pty`.
+Rendering is **platform-native GPU** — Vulkan on Linux, Metal on macOS, D3D12 on Windows — with a
+bespoke terminal renderer written directly against those APIs. There is no WebGPU, no wgpu-native,
+no JavaScript runtime, and no generic UI toolkit in the frame path.
 
 Default theme: **crimson ink on a pure black ground** — crimson text `#F02D4A` on `#000000`, a
 classic crimson `#DC143C` cursor, and a red-shifted ANSI palette.
 
-![Crimson showcase](docs/crimson-showcase.png)
+![Crimson showcase rendered by the native Vulkan backend](docs/crimson-showcase.png)
 
 ![Crimson running a command through a real PTY](docs/crimson-shell.png)
 
-## What it is
+## Why it is fast
 
-Crimson is a native desktop terminal built directly on Blood's own first-party stack:
+- **No WebGPU layer.** The renderer talks Vulkan / Metal / D3D12 directly. On Linux the binary
+  links `libvulkan`, SDL2 and FreeType — no `libwgpu_native`, no WGSL translation at runtime.
+- **Terminal-specific renderer.** The frame is a flat triangle list: merged background runs, one
+  textured quad per glyph from an R8 coverage atlas, and solid quads for underlines, strike,
+  overline and cursor accents. One render pass, one draw call per frame.
+- **Zero GC.** Blood has no garbage collector, no lifetime annotations, and compile-time ownership.
+  Nothing pauses the terminal to collect.
+- **Cell → cell words in Blood.** `cr_build_cells` walks the `pkg/vt` grid and writes four `u32`
+  words per cell (`codepoint`, `fg`, `bg`, `flags`); the C host only rasterizes glyphs and emits
+  vertices. Measured on the development machine (RTX 1660 SUPER, Vulkan): about **52 µs** to build
+  a 100×30 frame and **170–220 µs** for vertex upload + GPU render + present in steady state.
+- **Batched PTY input.** A worker thread drains up to ~512 KiB per batch from the PTY, posts one
+  coalesced wake into SDL's event queue (`SDL_PushEvent`), and the UI thread feeds the emulator
+  then coalesces repaints to at most one per 6 ms unless user input is waiting.
+- **Event-driven idle.** Typing, wheel and resize wake the loop immediately; idle sleeps on
+  `SDL_WaitEventTimeout` until the next cursor-blink deadline. Cursor blink repaints are cheap
+  single-draw frames.
+- **Faster start.** Window + device init measured at ~126 ms on this machine (the previous
+  wgpu-native path took ~195 ms), with the first frame on screen at ~128 ms.
 
-| Layer | Blood package | What Crimson uses |
-|---|---|---|
-| Rendering | `pkg/ui` | wgpu-native 29 (Vulkan on Linux, Metal on macOS, D3D12 on Windows), GPU glyph atlas, quad/text batches |
-| Terminal pane | `pkg/ui/terminal` | `PaneState` session, selection, find, links, Kitty media, GPU paint runs (`view_pane`) |
-| Emulation | `pkg/vt` | Pure-Blood VT500/xterm emulator: 8-byte cells, SIMD printable-ASCII path, paged scrollback, OSC 133, Kitty graphics |
-| PTY | `pkg/pty` | Cross-platform pseudo-terminal with non-blocking master reads |
+## Native backends
 
-The only Crimson-owned code is the app itself: CLI, Crimson palette, PTY reader thread, event
-loop, and the window chrome.
+| Platform | API | File | Status |
+|---|---|---|---|
+| Linux | **Vulkan** 1.1 (libvulkan, SDL2 `VkSurfaceKHR`, vendored headers) | `native/cr_gpu_vulkan.c` | Built and verified on this machine (NVIDIA GTX 1660 SUPER, driver 620.85) |
+| macOS | **Metal** (CAMetalLayer via SDL2, MSL compiled at launch) | `native/cr_gpu_metal.m` | Implemented in-tree; not run on this Linux host |
+| Windows | **Direct3D 12** (flip-model swapchain via HWND, HLSL via D3DCompile) | `native/cr_gpu_d3d12.c` | Implemented in-tree; not run on this Linux host |
 
-## Written in Anomaly's Blood
+Shared host code (`native/cr_host.c`) handles SDL2 window/input/clipboard, FreeType rasterization
+into a 2048×2048 glyph atlas, quad building, and PNG capture (zlib on Linux/macOS, a stored-deflate
+fallback on Windows).
 
-- **Blood is Anomaly's language** (the company behind OpenCode): a native-compiling, memory-safe
-  systems language with no garbage collector and no lifetime annotations.
-- **The stack is Blood all the way down**: `pkg/vt` is a pure-Blood VT500 emulator, `pkg/ui` draws
-  the GPU window, `pkg/ui/terminal` drives the pane, `pkg/pty` spawns the shell.
-- **The toolchain is Blood's own**: checks, tests, lint, benchmarks and builds run through the
-  `blood` CLI pinned by `package.lock`.
-
-## Speed by construction
-
-- **Zero GC** — Blood has no garbage collector, no lifetime annotations, compile-time ownership,
-  and 24-byte inline buffers. Nothing pauses the terminal to collect.
-- **Deferred, batched feed** — the PTY reader drains up to 512 KiB per batch, the UI thread feeds
-  every queued chunk with `feed_local_deferred`, then publishes **one** snapshot per burst.
-- **Lock-free wake** — the reader thread posts `blood_ui_post_event` to wake `Window.poll`; idle
-  wait is 0% CPU and output is handled immediately.
-- **Direct GPU paint** — `view_pane` emits `paint_rect`/`paint_text` runs straight to the GPU
-  frame (no per-cell retained nodes); dirty state drives frames, with a 250 fps coalescing floor
-  for bursts.
-- **Event-driven ticks** — cursor blink, DEC 2026 synchronized-output holds, resize debounce and
-  Kitty animation deadlines wake the loop only when due.
-- **Pure-Blood hot path** — the VT core keeps a `u8x32` SIMD ASCII fast path with zero-alloc
-  steady-state feeding.
-
-## Theme
-
-`theme.blood` defines the palette as plain data, so it is testable without a window:
-
-- ground `#000000`, ink `#F02D4A` (5.2:1 on black)
-- cursor `#DC143C` with black cursor text
-- selection `#7A1028` at 62% alpha, links `#FF7086`
-- 16-colour ANSI table red-shifted around crimson, with muted sage/amber/steel/rose/teal accents
-  so coloured output stays distinguishable
+The GLSL shaders live in `native/shaders/` and are compiled to SPIR-V embedded in
+`native/cr_vulkan_shaders.h` by `tools/gen-vulkan-shaders.sh`. The Metal backend embeds MSL
+source; the D3D12 backend embeds HLSL compiled at launch.
 
 ## Build
 
-Requires Linux x86-64 (or arm64) with Clang 16+, Vulkan, Wayland/XCB, xkbcommon, FreeType,
-HarfBuzz, Fontconfig, and **wgpu-native v29** in `/usr/local` (`include/webgpu`, `lib/libwgpu_native.so`).
-macOS needs Xcode Command Line Tools 16.3+. The project pins Blood `0.0.19` (`package.lock`).
-
-```sh
-./build.sh            # builds bin/crimson
-blood check && blood test && blood lint
-```
-
-`tools/wgpu-cc` is a small Clang wrapper: it adds `-DUI_LINUX_HAS_WGPU=1` and strips Blood's
-`-fno-gnu-inline-asm` for the C23 UI sources so `pkg/ui`'s `.deplibs` metadata compiles on newer
-Clang. `build.sh` exports it as `BLOOD_CC`; `blood test` needs the same:
+Linux prerequisites (Arch names): `clang`, `sdl2`, `vulkan-icd-loader` + a Vulkan driver,
+`freetype2`, `zlib`. Vulkan headers are vendored under `native/third_party/vulkan` (Apache-2.0),
+so no Vulkan SDK is needed.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-export BLOOD_CC="$PWD/tools/wgpu-cc"
+./build.sh                 # blood build crimson.main -o bin/crimson
+blood check && blood test && blood lint
 ```
+
+macOS (untested here): `brew install sdl2 freetype`; the manifest passes Homebrew include paths
+and links `Metal`, `QuartzCore`, `Foundation`. Windows (untested here): SDL2 + FreeType headers on
+the compiler include path, plus `d3d12`, `dxgi`, `d3dcompiler`, `dxguid`.
 
 ## Run
 
@@ -91,32 +85,54 @@ export BLOOD_CC="$PWD/tools/wgpu-cc"
 ./bin/crimson --cmd "ls --color"       # run one command
 ./bin/crimson --dir ~/code             # working directory
 ./bin/crimson --demo                   # print the Crimson showcase first
-./bin/crimson --screenshot out.png     # headless 2x render of the showcase
-./bin/crimson --screenshot out.png --cmd "sh demo.sh"   # run a command through a real PTY and capture
+./bin/crimson --screenshot out.png     # native GPU offscreen 2x PNG of the showcase
+./bin/crimson --screenshot out.png --cmd "sh demo.sh"   # run a command through a PTY and capture
 ```
 
-Interactive shortcuts come from `pkg/ui/terminal`: copy/paste, selection, find, prompt jumps,
-Kitty keyboard and graphics, mouse reporting, bracketed paste, and IME.
+### Using it
+
+- Type directly; printable text uses SDL's text input, named/control keys go through `pkg/vt`'s
+  encoder (application cursor keys, newline mode and Kitty keyboard flags are honoured).
+- **Ctrl+Shift+C** copies the current selection; **Ctrl+Shift+V** pastes (bracketed paste when the
+  application asked for it). Drag with the left mouse button to select, double/triple clicks are
+  passed through to apps that request mouse reporting.
+- Mouse wheel scrolls the 10,000-line scrollback; **Shift+PageUp/PageDown** scroll by page.
+  Typing snaps back to the bottom.
+- The window title follows OSC 0/2 from the shell.
+- Apps that enable mouse tracking receive press/release/move/wheel reports from `pkg/vt`'s encoder.
+- `CRIMSON_TRACE=1` prints GPU backend, cell metrics, batches and per-frame `build_us`/`render_us`.
+
+## Theme
+
+`theme.blood` defines the palette as plain data, testable without a window:
+
+- ground `#000000`, ink `#F02D4A` (5.2:1 on black), cursor `#DC143C` with black cursor text
+- selection `#7A1028` at 62% alpha, links `#FF7086`
+- 16-colour ANSI table red-shifted around crimson, with muted sage/amber/steel/rose/teal accents so
+  coloured output stays distinguishable
 
 ## Source layout
 
 | File | Role |
 |---|---|
-| `main.blood` | CLI, theme wiring, PTY session, wake-driven event loop, GPU present, headless capture |
-| `worker.blood` | `cr_pty_reader`: background PTY reader on the raw master fd → unbounded channel + wake event |
-| `theme.blood` | Crimson palette (`crimson_theme`, `CRIMSON`, `INK`, `GROUND`) |
-| `theme_tests.blood` | Theme, CLI parsing, title sanitizing and demo-text tests |
-| `package.blood` | Manifest: deps, capability grants, `blood_ui_post_event` FFI symbol |
-| `tools/wgpu-cc` | Clang wrapper for building `pkg/ui` with wgpu-native |
+| `main.blood` | CLI, theme wiring, cell-grid builder, input handling, native render loop, headless capture |
+| `worker.blood` | `cr_pty_reader`: background PTY reader on the master fd → unbounded channel + coalesced SDL wake |
+| `theme.blood` | Crimson palette, `0xRRGGBB` packing, colour mixing, xterm-256 resolution |
+| `theme_tests.blood` | Theme, colour maths, CLI parsing, title sanitizing and demo-text tests |
+| `native/cr_host.c` | SDL2 window/events/clipboard, FreeType glyph atlas, quad builder, PNG writer |
+| `native/cr_gpu_vulkan.c` | Linux Vulkan backend (instance, device, swapchain, pipeline, render pass) |
+| `native/cr_gpu_metal.m` | macOS Metal backend |
+| `native/cr_gpu_d3d12.c` | Windows D3D12 backend |
+| `native/shaders/` + `tools/gen-vulkan-shaders.sh` | GLSL sources and SPIR-V header generator |
+| `assets/crimson-logo.svg` / `.png` | Stylized blood-red "C" logo |
 
-## Event loop
+## Design notes
 
-1. The reader thread polls the PTY master (`poll(2)` with 50 ms shutdown slices), reads whatever
-   is available, pushes one `Vec<u8>` into an unbounded channel, and calls
-   `blood_ui_post_event(host, CR_EV_PTY_WAKE, …)`.
-2. The UI thread drains the channel with `try_recv`, calls `PaneState.feed_local_deferred` for
-   each chunk, then `flush_snapshot()` once, then `tick()` for blink/hold/resize deadlines.
-3. Outbound `PaneAction`s (`SendBytes`, `ResizePty`, `CopyText`, `RequestPaste`, `TitleChanged`,
-   `Bell`) are applied to the `LocalSession` or window.
-4. Dirty frames go through `ui.Scene.step_host_with` and `Window.present`; the GPU does the rest.
-5. On exit the reader is stopped, the PTY is closed to unblock its poll, and the scoped task is joined.
+- The logo is a stylized blood-red "C" crescent with a droplet in its opening, on a dark rounded
+  square (`assets/crimson-logo.svg`, rendered to PNG with `rsvg-convert`).
+- `pkg/pty`'s master fd is non-blocking; the worker polls it and forwards raw chunks. Input writes
+  retry on `WouldBlock` with a short `poll(POLLOUT)` so large pastes are never truncated.
+- Selection is tracked as absolute `(row, col)` points in Blood; copying builds a `vt.Selection`
+  and asks `pkg/vt` for the text. Rendering overlays the selection tint by mixing it into `bg`.
+- The renderer clears to the theme ground and only emits background quads for cells whose
+  background differs, merging horizontal runs first.

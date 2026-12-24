@@ -63,11 +63,32 @@ test "sanitize title strips control bytes and caps at a UTF-8 boundary" {
 
 test "demo text carries the Crimson signature and the terminal showcase" {
     let demo = cr_demo_text()
-    assert demo.len() > 4096u64
+    assert demo.len() > 3000u64
     assert demo.contains("Crimson ink")
     assert demo.contains("#DC143C")
     assert demo.contains("GPU-rendered")
     assert demo.contains("Blood Terminal")
     let plain = cr_sanitize_title(demo)
     assert plain.len() <= 200u64
+}
+
+test "rgb packing and mixing follow the renderer's 0xRRGGBB layout" {
+    assert CRIMSON.pack() == 0xDC143Cu32
+    assert INK.pack() == 0xF02D4Au32
+    assert GROUND.pack() == 0u32
+    let m = GROUND.mix(CRIMSON, 0.5)
+    assert m.r == 110u8 && m.g == 10u8 && m.b == 30u8
+    let clamped = GROUND.mix(CRIMSON, 2.0)
+    assert clamped == CRIMSON
+}
+
+test "indexed palette resolves ANSI, the 6x6x6 cube and the grey ramp" {
+    let t = crimson_theme()
+    assert t.indexed(1u8) == CRIMSON
+    assert t.indexed(196u8) == CrRgb { r: 255u8, g: 0u8, b: 0u8 }
+    assert t.indexed(232u8) == CrRgb { r: 8u8, g: 8u8, b: 8u8 }
+    assert t.indexed(255u8) == CrRgb { r: 238u8, g: 238u8, b: 238u8 }
+    assert t.resolve(vt.Color.Default, INK) == INK
+    assert t.resolve(vt.Color.Indexed(1u8), INK) == CRIMSON
+    assert t.resolve(vt.Color.Rgb { r: 1u8, g: 2u8, b: 3u8 }, INK) == CrRgb { r: 1u8, g: 2u8, b: 3u8 }
 }

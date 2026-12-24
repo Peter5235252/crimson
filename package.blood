@@ -1,21 +1,33 @@
 Package {
     name: "crimson"
-    version: "0.1.0"
+    version: "0.2.0"
     entry: "crimson.main"
     deps: [
-        Dep { name: "ui.terminal", source: .Blood, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
-        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
-        Dep { name: "ui.tokens", source: .Blood }
         Dep { name: "vt", source: .Blood, caps: [.Env] }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
     ]
-    grants: [
-        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
-    ]
-    // Thread-safe wake entry so the background PTY reader can wake the UI thread out of
-    // `Window.poll` without sharing the UI-thread-only `ui.WindowHost`.
-    ffi: Ffi { symbols: ["blood_ui_post_event"] }
+    // Platform-native GPU rendering: Vulkan on Linux, Metal on macOS, D3D12 on Windows (see
+    // native/cr_gpu_*.c|m). No wgpu-native, no WebGPU, no JavaScript.
+    ffi: Ffi {
+        symbols: ["cr_*"]
+        linux: Link {
+            c_sources: ["native/cr_host.c", "native/cr_gpu_vulkan.c"]
+            include_dirs: ["native", "native/third_party/vulkan/include"]
+            c_flags: ["-O2", "-Wall", "-Wextra", "-I/usr/include/freetype2", "-I/usr/include/SDL2"]
+            libs: ["SDL2", "vulkan", "freetype", "z", "m", "dl"]
+        }
+        macos: Link {
+            c_sources: ["native/cr_host.c", "native/cr_gpu_metal.m"]
+            include_dirs: ["native"]
+            c_flags: ["-O2", "-fobjc-arc", "-I/opt/homebrew/include/freetype2", "-I/opt/homebrew/include/SDL2", "-I/usr/local/include/freetype2", "-I/usr/local/include/SDL2"]
+            libs: ["SDL2", "freetype", "z", "m"]
+            frameworks: ["Metal", "QuartzCore", "Foundation"]
+        }
+        windows: Link {
+            c_sources: ["native/cr_host.c", "native/cr_gpu_d3d12.c"]
+            include_dirs: ["native"]
+            c_flags: ["-O2", "-DCR_NO_ZLIB"]
+            libs: ["SDL2", "freetype", "d3d12", "dxgi", "d3dcompiler", "dxguid", "user32", "gdi32", "ole32"]
+        }
+    }
 }
