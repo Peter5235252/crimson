@@ -6,13 +6,46 @@ Package {
         Dep { name: "vt", source: .Blood, caps: [.Env] }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
     ]
-    // The Linux host is pure Blood (host.blood + host_vk.blood) over the external SDL2,
-    // FreeType and Vulkan C libraries; shaders are embedded SPIR-V data in host_shaders.blood.
-    // macOS/Windows Metal/D3D12 backends still need their Blood ports (see README status).
+    // Pure-Blood host layer (host*.blood): SDL2 + FreeType via FFI, native GPU backends in Blood
+    // (Vulkan on Linux, Metal on macOS, Direct3D 12 on Windows). Shader programs are embedded as
+    // Blood data (SPIR-V / MSL / HLSL); there is no C or Objective-C source in this repository.
     ffi: Ffi {
-        symbols: ["SDL_*", "FT_*", "vk*", "calloc", "free", "memcpy", "memset", "strlen"]
+        symbols: [
+            "SDL_*",
+            "FT_*",
+            "vk*",
+            "calloc",
+            "free",
+            "memcpy",
+            "memset",
+            "strlen",
+            "dlsym",
+            "objc_getClass",
+            "sel_registerName",
+            "MTLCreateSystemDefaultDevice",
+            "objc_autoreleasePoolPush",
+            "objc_autoreleasePoolPop",
+            "@indirect",
+            "D3D12CreateDevice",
+            "D3D12SerializeRootSignature",
+            "CreateDXGIFactory1",
+            "D3DCompile",
+            "CreateEventW",
+            "WaitForSingleObject",
+            "CloseHandle",
+            "PeekNamedPipe",
+            "ReadFile",
+            "Sleep",
+        ]
         linux: Link {
             libs: ["SDL2", "vulkan", "freetype", "m", "dl"]
+        }
+        macos: Link {
+            libs: ["SDL2", "freetype", "m"]
+            frameworks: ["Metal", "QuartzCore", "Foundation"]
+        }
+        windows: Link {
+            libs: ["SDL2", "freetype", "d3d12", "dxgi", "d3dcompiler", "dxguid", "user32", "gdi32", "ole32"]
         }
     }
 }

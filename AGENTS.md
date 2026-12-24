@@ -2,9 +2,10 @@
 
 A GPU terminal written entirely in Blood (`namespace crimson`). Emulation is the first-party
 pure-Blood `pkg/vt`; the PTY is `pkg/pty`; the host layer (SDL2 window/events/clipboard, FreeType
-glyph atlas, quad builder, PNG writer, Vulkan backend) is Blood in `host*.blood` with no
-C/Objective-C source in the repository. External boundaries are SDL2, FreeType, libvulkan/libc
-(FFI), and two GLSL shaders compiled to SPIR-V data embedded in `host_shaders.blood`.
+glyph atlas, quad builder, PNG writer, and the Vulkan/Metal/D3D12 GPU backends) is Blood in
+`host*.blood` with no C/Objective-C source in the repository. External boundaries are SDL2,
+FreeType, libvulkan/libc/Windows system DLLs (FFI), and GPU shader programs (GLSL compiled to
+SPIR-V data in `host_shaders.blood`; MSL/HLSL embedded as Blood strings and compiled at launch).
 
 ## Build and verify
 
@@ -17,13 +18,22 @@ blood lint                         # ignore findings from .blood/pkgs/*; our fil
 ```
 
 Linux deps: clang, `sdl2`, a Vulkan driver + loader, `freetype2`. No zlib headers and no Vulkan
-headers are needed at build time (PNG deflate is `std.compress`, Vulkan ABI mirrors live in
-`host_vk_types.blood`). Screenshots (offscreen Vulkan render, no window needed):
+headers are needed at build time (PNG deflate is `std.compress`, ABI mirrors live in
+`host_vk_types.blood` / `host_d12_types.blood`). Screenshots (offscreen Vulkan render, no window
+needed):
 
 ```sh
 ./bin/crimson --screenshot /tmp/showcase.png
 ./bin/crimson --screenshot /tmp/shell.png --cmd "printf 'hello\n'"
 CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, frame timings
+```
+
+Cross-target lowering checks (no SDK needed; catches syntax/codegen drift in the macOS/Windows
+backends without running them):
+
+```sh
+blood build crimson.main --target macos-arm64 --emit ir -o /tmp/crimson-mac
+blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
 ```
 
 ## Blood rules (see SKILL.md in this directory)
@@ -35,8 +45,17 @@ CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, fr
 - Extern services take `mut struct` by pointer, `mut scalar` as out pointers and `u64` raw
   addresses for handles/pointers. `std.Unsafe` is provided only at root `main` and in tests; host
   functions that dereference raw pointers must list `needs { std.Unsafe, ... }`.
+- `@indirect` services (`Mac`, `D12`) are provided in a nested `provide { Mac, D12 }` inside the
+  root `provide { ..., std.Unsafe }` block; `HostMetal`/`HostD3d12` use typed `@indirect` wrappers
+  for `objc_msgSend` and COM vtable calls.
+- Platform GPU selection lives in `host_gpu_*` in `host.blood`, branching on `std.os.target()`.
+  Every `needs` row for functions that call `host_gpu_*` must include `Vk, Mac, D12` (and `Sdl`,
+  `Crt`, `std.Unsafe` as needed); the Linux build prunes the other backends at link time.
+- POSIX-only `std.os.Libc.poll/read/write` calls in `main.blood`/`worker.blood` sit in target
+  branches/helpers that early-return on Windows; Windows uses `pkg/pty`'s ConPTY API plus
+  `PeekNamedPipe`/`ReadFile` in `worker.blood` (`WinPty` service in `host_ffi.blood`).
 - Keep `theme.blood` pure data/maths and cover changes in `theme_tests.blood`; pure host helpers
-  (PNG CRC, key/mod mapping) are covered in `host_tests.blood`.
+  (PNG CRC, key/mod mapping, GPU ABI struct sizes) are covered in `host_tests.blood`.
 - After `term.feed`/`resize`, always call `cr_drain_replies`: `pkg/vt` queues `vt.Event.Reply`
   bytes for terminal queries (DA1, DSR, OSC colour, kitty keyboard, ...); dropping them makes fish
   and bash hang at startup waiting for a terminal response.
@@ -45,19 +64,27 @@ CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, fr
 
 - `main.blood`: CLI, cell-grid builder (`cr_build_cells` → 4 u32 words per cell), input, frames.
   Talks to `NativeHost` (`host.blood`) and `HostWake` (`HostWakeLive` layer).
-- `worker.blood`: background PTY reader; calls `HostWake.wake()` (SDL_PushEvent via a stateless
-  shareable layer, safe from the worker thread).
-- `host_ffi.blood`: extern services `Crt`, `Sdl`, `Ft`, SDL/FreeType constants and FreeType LP64
-  offsets, raw-memory helpers (`raw_alloc`, `raw_copy`, `raw_u64`, ...).
+- `worker.blood`: background PTY reader; POSIX fd poll loop or Windows ConPTY output pipe loop;
+  calls `HostWake.wake()` (SDL_PushEvent via a stateless shareable layer, safe from the worker thread).
+- `host_ffi.blood`: extern services `Crt`, `Sdl`, `Ft`, `WinPty`, SDL/FreeType constants and
+  FreeType LP64 offsets, raw-memory helpers (`raw_alloc`, `raw_copy`, `raw_u64`, ...).
 - `host.blood`: `NativeHost` — SDL2 window/events/clipboard, FreeType atlas + glyph cache, vertex
-  builder writing directly into mapped Vulkan vertex memory, pure-Blood PNG writer (CRC32 +
-  `std.compress.deflate.deflate_zlib`), `HostWakeLive` layer.
+  builder (direct mapped Vulkan memory on Linux, CPU buffer for Metal/D3D12 upload), pure-Blood PNG
+  writer (CRC32 + `std.compress.deflate.deflate_zlib`), `host_gpu_*` backend dispatch,
+  `HostWakeLive` layer.
 - `host_vk.blood`: extern service `Vk` (libvulkan entry points), `HostVk` — instance/device,
   swapchain, render pass, pipeline, R8 atlas upload, present, offscreen capture, shutdown.
+- `host_metal.blood`: extern service `Mac` (ObjC runtime + `@indirect` msgSend), `HostMetal` —
+  SDL Metal view/layer, embedded MSL library, pipeline, atlas replaceRegion, render/blit capture.
+- `host_d3d12.blood`: extern service `D12` (D3D12/DXGI/kernel32 entry points + `@indirect` COM
+  wrappers), `HostD3d12` — device/queue/allocator/list/fence, DXGI flip swapchain, root signature,
+  embedded-HLSL PSO, SRV/RTV heaps, barriers, present and capture readback.
 - `host_vk_types.blood`: generated Vulkan ABI structs/constants (`tools/gen-vk-types.py`).
+- `host_d12_types.blood`: generated D3D12/DXGI ABI structs/constants/GUIDs (`tools/gen-d12-types.py`
+  from the Wine d3d12/dxgi headers).
 - `host_shaders.blood`: generated SPIR-V `u32` arrays (`tools/gen-vulkan-shaders.sh` from
   `shaders/terminal.{vert,frag}` with `glslc`).
-- `blood-lint.json`: allows `large_copy_struct` for generated Vulkan POD descriptors.
+- `blood-lint.json`: allows `large_copy_struct` for generated Vulkan/D3D12 POD descriptors.
 - Cell flag/event constants live in `main.blood`; `host.blood` uses them directly (single package
   namespace), and event wire values match `CR_EV_*`.
 - Fullscreen/resize safety (Vulkan): rebuild the swapchain *before* acquiring when the drawable
@@ -67,5 +94,6 @@ CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, fr
   `CRIMSON_TEST_FULLSCREEN_MS=600 CRIMSON_TRACE=1 ./bin/crimson --cmd 'sleep 8'` must print only
   `ok=1` frames and no crash.
 - Honesty: the README "Status: experimental" section must keep saying Blood is pre-alpha, that
-  Crimson is a newly written terminal in a new language, and that the macOS Metal / Windows D3D12
-  backends are not ported to Blood or verified yet (the Linux Vulkan host is the verified one).
+  Crimson is a newly written terminal in a new language, that the Linux Vulkan host is the
+  run-verified backend, and that the macOS Metal / Windows D3D12 Blood ports are cross-target
+  IR-checked but not run or verified on those platforms.

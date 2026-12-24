@@ -402,6 +402,28 @@ priv fn cr_build_cells(app: CrApp, mut cells: [u32]) {
 // ---------------------------------------------------------------------------
 
 priv fn cr_pty_write(mut p: pty.Pty, fd: i32, bytes: [u8]) needs { pty.PtySys, std.os.Libc } {
+    match std.os.target() {
+        .Windows => {
+            let _ = try {
+                p.write_all(bytes)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false
+            }
+        },
+        .Linux => cr_pty_write_posix(mut p, fd, bytes),
+        .MacOs => cr_pty_write_posix(mut p, fd, bytes),
+        .Wasm => (),
+    }
+}
+
+priv fn cr_pty_write_posix(mut p: pty.Pty, fd: i32, bytes: [u8]) needs { pty.PtySys, std.os.Libc } {
+    if std.os.target() is .Windows {
+        let _ = p
+        let _ = fd
+        let _ = bytes
+        return
+    }
     let total: u64 = bytes.len()
     let off: u64 = 0u64
     let turns: u32 = 0u32
@@ -482,6 +504,13 @@ priv fn cr_pty_fd(p: pty.Pty) -> i32 {
     }
 }
 
+priv fn cr_pty_win_handle(p: pty.Pty) -> u64 {
+    match p.wait_handle().as_windows_handle() {
+        .Some(h) => h,
+        .None => 0u64,
+    }
+}
+
 priv fn cr_pty_resize(p: pty.Pty, rows: u64, cols: u64) needs { pty.PtySys } {
     let _ = try {
         p.resize(pty.WinSize.new(rows.to_u16(), cols.to_u16()))?
@@ -492,7 +521,32 @@ priv fn cr_pty_resize(p: pty.Pty, rows: u64, cols: u64) needs { pty.PtySys } {
 }
 
 /// Non-blocking read of all bytes currently available on `fd`. Returns (bytes_appended, eof).
-priv fn cr_read_available(fd: i32, mut out: std.bytes.Bytes) -> (u64, bool) needs { std.os.Libc } {
+priv fn cr_read_available(mut p: pty.Pty, fd: i32, mut out: std.bytes.Bytes) -> (u64, bool) needs { pty.PtySys, std.os.Libc } {
+    match std.os.target() {
+        .Windows => {
+            let tmp: std.bytes.Bytes = std.bytes.Bytes.with_capacity(65_536u64)
+            let n: u64 = try {
+                p.read_some(mut tmp)?
+            } catch {
+                std.sys.IoError { kind, path } => if kind is std.sys.IoKind.WouldBlock { 0u64 } else { return (0u64, true) },
+            }
+            if n > 0u64 {
+                out.push_bytes(tmp.view_of())
+            }
+            (n, p.is_eof())
+        },
+        .Linux => cr_read_available_posix(fd, mut out),
+        .MacOs => cr_read_available_posix(fd, mut out),
+        .Wasm => cr_read_available_posix(fd, mut out),
+    }
+}
+
+priv fn cr_read_available_posix(fd: i32, mut out: std.bytes.Bytes) -> (u64, bool) needs { std.os.Libc } {
+    if std.os.target() is .Windows {
+        let _ = fd
+        let _ = out
+        return (0u64, false)
+    }
     let scratch: buf<u8> = std.buf.filled<u8>(65_536u64, 0u8)
     let got: u64 = 0u64
     let round: u64 = 0u64
@@ -829,7 +883,7 @@ priv fn cr_capture_init(mut host: NativeHost, font_px: u32, mut metrics: [u32]) 
 }
 
 priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
-    needs { std.Unsafe, Crt, Sdl, Ft, Vk, std.sys.Fs, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio }
 {
     let host: NativeHost = NativeHost.new()
     let theme: CrTheme = crimson_theme()
@@ -872,7 +926,7 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
             let tnow: u64 = std.sys.Clock.now()
             if tnow >= start_ns && (tnow - start_ns) >= 3_000_000_000u64 { break }
             if !eof {
-                let (got, is_eof) = cr_read_available(fd, mut rx)
+                let (got, is_eof) = cr_read_available(mut p, fd, mut rx)
                 eof = is_eof
                 if got > 0u64 {
                     term.feed(rx.view_of())
@@ -932,7 +986,7 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
 
 priv fn cr_run_interactive(args: CrArgs) -> u8
     needs {
-        std.Unsafe, Crt, Sdl, Ft, Vk, HostWake, pty.PtySys, std.tasks.Tasks, std.os.Libc,
+        std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, HostWake, WinPty, pty.PtySys, std.tasks.Tasks, std.os.Libc,
         std.sys.Env, std.sys.Clock, std.sys.Stdio,
     }
 {
@@ -981,6 +1035,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         return 1u8
     }
     let pty_fd: i32 = cr_pty_fd(pt)
+    let pty_win: u64 = cr_pty_win_handle(pt)
     let term: vt.Terminal = cr_make_term(rows, cols, theme)
 
     if std.sys.Env.var("CRIMSON_TRACE") is .Some(_) {
@@ -1024,7 +1079,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 
     scope {
         let worker = fork {
-            cr_pty_reader(pty_fd, sink.share(), stop.share(), wake_pending.share())
+            cr_pty_reader(pty_fd, pty_win, sink.share(), stop.share(), wake_pending.share())
         }
         let open = true
         let first_frame = true
@@ -1271,7 +1326,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 
 priv fn cr_run(args: CrArgs) -> u8
     needs {
-        std.Unsafe, Crt, Sdl, Ft, Vk, std.sys.Fs, HostWake, pty.PtySys, std.tasks.Tasks,
+        std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, HostWake, WinPty, pty.PtySys, std.tasks.Tasks,
         std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio,
     }
 {
@@ -1307,11 +1362,14 @@ pub fn main() -> u8 {
         Sdl,
         Ft,
         Vk,
+        WinPty,
         HostWake = HostWakeLive,
         std.Unsafe,
         std.tasks.Tasks = std.tasks.PoolTasks,
     } {
-        std.sys.Process.ignore_sigpipe()
-        cr_run(cr_parse_args(std.os.args()))
+        provide { Mac, D12 } {
+            std.sys.Process.ignore_sigpipe()
+            cr_run(cr_parse_args(std.os.args()))
+        }
     }
 }

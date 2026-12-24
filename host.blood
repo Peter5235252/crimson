@@ -88,6 +88,10 @@ pub struct NativeHost {
     pub atlas_shelf: i32 = 2i32,
     pub cache: u64 = 0u64,
     pub vk: HostVk = HostVk {},
+    pub metal: HostMetal = HostMetal {},
+    pub d12: HostD3d12 = HostD3d12 {},
+    pub cpu_vb: u64 = 0u64,
+    pub cpu_vb_cap: u32 = 0u32,
     pub vcount: u32 = 0u32,
     pub note: str = "",
 }
@@ -300,6 +304,86 @@ priv fn glyph_get(mut s: NativeHost, cp: u32, style: u32) -> u64
 }
 
 // ---------------------------------------------------------------------------
+// Platform GPU dispatch (Linux Vulkan, macOS Metal, Windows D3D12)
+// ---------------------------------------------------------------------------
+
+pub fn host_gpu_init(mut s: NativeHost, win: u64, want_w: u32, want_h: u32) -> bool
+    needs { Sdl, Vk, Mac, D12, Crt, std.Unsafe } {
+    if std.os.target() is .Linux { return s.vk.init(win, want_w, want_h) }
+    if std.os.target() is .MacOs { return s.metal.init(win, want_w, want_h) }
+    if std.os.target() is .Windows { return s.d12.init(win, want_w, want_h) }
+    false
+}
+
+pub fn host_gpu_shutdown(mut s: NativeHost) needs { Sdl, Vk, Mac, D12, Crt, std.Unsafe } {
+    if std.os.target() is .Linux {
+        s.vk.shutdown()
+        return
+    }
+    if std.os.target() is .MacOs {
+        s.metal.shutdown()
+        return
+    }
+    if std.os.target() is .Windows {
+        s.d12.shutdown()
+    }
+}
+
+pub fn host_gpu_upload_atlas(mut s: NativeHost, addr: u64, w: u32, h: u32) -> bool
+    needs { Vk, Mac, D12, Crt, std.Unsafe } {
+    if std.os.target() is .Linux { return s.vk.upload_atlas(addr, w, h) }
+    if std.os.target() is .MacOs { return s.metal.upload_atlas(addr, w, h) }
+    if std.os.target() is .Windows { return s.d12.upload_atlas(addr, w, h) }
+    false
+}
+
+pub fn host_gpu_ensure_vb(mut s: NativeHost, need: u32) -> bool
+    needs { Vk, Mac, D12, Crt, std.Unsafe } {
+    if std.os.target() is .Linux { return s.vk.ensure_vb(need) }
+    if s.cpu_vb_cap >= need && s.cpu_vb != 0u64 { return true }
+    let cap: u32 = if s.cpu_vb_cap == 0u32 { 65536u32 } else { s.cpu_vb_cap }
+    while cap < need { cap = cap * 2u32 }
+    let nb: u64 = raw_alloc(cap.to_u64() * 20u64)
+    if nb == 0u64 { return false }
+    if s.cpu_vb != 0u64 { raw_free(s.cpu_vb) }
+    s.cpu_vb = nb
+    s.cpu_vb_cap = cap
+    if std.os.target() is .MacOs || std.os.target() is .Windows { return true }
+    true
+}
+
+pub fn host_gpu_vb_ptr(s: NativeHost) -> u64 {
+    if std.os.target() is .Linux { return s.vk.vb_map }
+    s.cpu_vb
+}
+
+pub fn host_gpu_vb_cap(s: NativeHost) -> u32 {
+    if std.os.target() is .Linux { return s.vk.vb_cap }
+    s.cpu_vb_cap
+}
+
+pub fn host_gpu_present(mut s: NativeHost, count: u32, w: i32, h: i32, clear_rgb: u32) -> bool
+    needs { Vk, Mac, D12, Crt, std.Unsafe } {
+    if std.os.target() is .Linux { return s.vk.present(count, w, h, clear_rgb) }
+    if std.os.target() is .MacOs { return s.metal.present(s.cpu_vb, count, w, h, clear_rgb) }
+    if std.os.target() is .Windows { return s.d12.present(s.cpu_vb, count, w, h, clear_rgb) }
+    false
+}
+
+pub fn host_gpu_cap_map(s: NativeHost) -> u64 {
+    if std.os.target() is .Linux { return s.vk.cap_map }
+    if std.os.target() is .MacOs { return s.metal.cap_map }
+    if std.os.target() is .Windows { return s.d12.cap_map }
+    0u64
+}
+
+pub fn host_gpu_drawable_size(s: NativeHost, mut w: i32, mut h: i32) needs { Sdl } {
+    if std.os.target() is .Linux { Sdl.SDL_Vulkan_GetDrawableSize(s.win, mut w, mut h); return }
+    if std.os.target() is .MacOs { Sdl.SDL_Metal_GetDrawableSize(s.win, mut w, mut h); return }
+    if std.os.target() is .Windows { Sdl.SDL_GetWindowSize(s.win, mut w, mut h) }
+}
+
+// ---------------------------------------------------------------------------
 // Vertex emission
 // ---------------------------------------------------------------------------
 
@@ -308,13 +392,13 @@ fn col_rgba(rgb: u32, a: u32) -> u32 {
 }
 
 priv fn emit_v(mut s: NativeHost, x: f32, y: f32, u: f32, v: f32, c: u32) needs { std.Unsafe } {
-    let p = std.ffi.MutPtr<CrVertex>.from_raw(s.vk.vb_map)
+    let p = std.ffi.MutPtr<CrVertex>.from_raw(host_gpu_vb_ptr(s))
     p.write_at(s.vcount.to_u64(), CrVertex { x, y, u, v, color: c })
     s.vcount += 1u32
 }
 
 priv fn emit_quad(mut s: NativeHost, x0: f32, y0: f32, x1: f32, y1: f32, u0: f32, v0: f32, u1: f32, v1: f32, c: u32) needs { std.Unsafe } {
-    if s.vcount + 6u32 > s.vk.vb_cap { return }
+    if s.vcount + 6u32 > host_gpu_vb_cap(s) { return }
     emit_v(mut s, x0, y0, u0, v0, c)
     emit_v(mut s, x1, y0, u1, v0, c)
     emit_v(mut s, x1, y1, u1, v1, c)
@@ -371,7 +455,7 @@ pub fn NativeHost.init(mut s: NativeHost, font_px: u32, mut metrics: [u32]) -> u
 }
 
 pub fn NativeHost.open(mut s: NativeHost, title: [u8], w: u32, h: u32, hidden: u64) -> u64
-    needs { Sdl, Ft, Vk, std.Unsafe, Crt } {
+    needs { Sdl, Ft, Vk, Mac, D12, std.Unsafe, Crt } {
     if !s.face_ok[0] { return 0u64 }
     if Sdl.SDL_WasInit(SDL_INIT_VIDEO) == 0u32 {
         if Sdl.SDL_Init(SDL_INIT_VIDEO) != 0i32 { return 0u64 }
@@ -388,34 +472,36 @@ pub fn NativeHost.open(mut s: NativeHost, title: [u8], w: u32, h: u32, hidden: u
     s.win_h = h.to_i32()
     Sdl.SDL_StartTextInput()
     s.capture = false
-    if !s.vk.init(s.win, w, h) {
-        s.note = "vulkan init failed"
+    if !host_gpu_init(mut s, s.win, w, h) {
+        s.note = "gpu init failed"
         return 0u64
     }
     s.atlas_dirty = true
-    let _ = s.vk.upload_atlas(s.atlas, HOST_ATLAS_W, HOST_ATLAS_H)
+    let _ = host_gpu_upload_atlas(mut s, s.atlas, HOST_ATLAS_W, HOST_ATLAS_H)
     s.atlas_dirty = false
     1u64
 }
 
 pub fn NativeHost.open_capture(mut s: NativeHost, w: u32, h: u32) -> u64
-    needs { Sdl, Ft, Vk, std.Unsafe, Crt } {
+    needs { Sdl, Ft, Vk, Mac, D12, std.Unsafe, Crt } {
     if !s.face_ok[0] || w == 0u32 || h == 0u32 { return 0u64 }
     s.capture = true
     s.cap_w = w
     s.cap_h = h
-    if !s.vk.init(0u64, w, h) {
-        s.note = "vulkan offscreen init failed"
+    if !host_gpu_init(mut s, 0u64, w, h) {
+        s.note = "gpu offscreen init failed"
         return 0u64
     }
     s.atlas_dirty = true
-    let _ = s.vk.upload_atlas(s.atlas, HOST_ATLAS_W, HOST_ATLAS_H)
+    let _ = host_gpu_upload_atlas(mut s, s.atlas, HOST_ATLAS_W, HOST_ATLAS_H)
     s.atlas_dirty = false
     1u64
 }
 
-pub fn NativeHost.close(mut s: NativeHost) needs { Sdl, Ft, Vk, std.Unsafe, Crt } {
-    s.vk.shutdown()
+pub fn NativeHost.close(mut s: NativeHost) needs { Sdl, Ft, Vk, Mac, D12, std.Unsafe, Crt } {
+    host_gpu_shutdown(mut s)
+    if s.cpu_vb != 0u64 { raw_free(s.cpu_vb); s.cpu_vb = 0u64 }
+    s.cpu_vb_cap = 0u32
     if Sdl.SDL_WasInit(SDL_INIT_VIDEO) != 0u32 {
         if s.win != 0u64 {
             Sdl.SDL_StopTextInput()
@@ -441,10 +527,10 @@ pub fn NativeHost.close(mut s: NativeHost) needs { Sdl, Ft, Vk, std.Unsafe, Crt 
 // ---------------------------------------------------------------------------
 
 pub fn NativeHost.render(mut s: NativeHost, cells: [u32], cols: u64, rows: u64, cw: u32, ch: u32, pad_x: u32, pad_y: u32, bg_rgb: u32, cursor_rgb: u32) -> u64
-    needs { std.Unsafe, Crt, Ft, Vk, Sdl } {
+    needs { std.Unsafe, Crt, Ft, Vk, Mac, D12, Sdl } {
     if cols == 0u64 || rows == 0u64 { return 0u64 }
     let need: u32 = (cols * rows * 18u64 + 4096u64).to_u32()
-    if !s.vk.ensure_vb(need) { return 0u64 }
+    if !host_gpu_ensure_vb(mut s, need) { return 0u64 }
     s.vcount = 0u32
     let fcw: f32 = cw.to_f32()
     let fch: f32 = ch.to_f32()
@@ -564,7 +650,8 @@ priv fn png_chunk(mut out: std.bytes.Bytes, kind: [u8], data: [u8]) {
 
 pub fn NativeHost.save_png(s: NativeHost, path: [u8]) -> u64
     needs { std.Unsafe, std.sys.Fs } {
-    if !s.capture || s.vk.cap_map == 0u64 { return 0u64 }
+    let cap_ptr: u64 = host_gpu_cap_map(s)
+    if !s.capture || cap_ptr == 0u64 { return 0u64 }
     let pstr: str = try {
         std.text.from_utf8_slice(path)?
     } catch {
@@ -573,7 +660,7 @@ pub fn NativeHost.save_png(s: NativeHost, path: [u8]) -> u64
     let w: u32 = s.cap_w
     let h: u32 = s.cap_h
     let raw: std.bytes.Bytes = std.bytes.Bytes.with_capacity((w.to_u64() * 4u64 + 1u64) * h.to_u64())
-    let px = std.ffi.Ptr<u32>.from_raw(s.vk.cap_map)
+    let px = std.ffi.Ptr<u32>.from_raw(cap_ptr)
     let y: u32 = 0u32
     while y < h {
         raw.push_byte(0u8)
@@ -822,7 +909,7 @@ pub fn NativeHost.clipboard_set(s: NativeHost, text: [u8]) needs { Sdl, Crt, std
 
 pub fn NativeHost.gpu_info(s: NativeHost, mut out: [u8]) -> u64 {
     let _ = s
-    let name: str = "Vulkan"
+    let name: str = if std.os.target() is .MacOs { "Metal" } else if std.os.target() is .Windows { "D3D12" } else { "Vulkan" }
     if out.len() == 0u64 { return 0u64 }
     let len: u64 = if name.len() > out.len() - 1u64 { out.len() - 1u64 } else { name.len() }
     let i: u64 = 0u64

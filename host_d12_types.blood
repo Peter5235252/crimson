@@ -1,0 +1,473 @@
+// Generated from the Wine d3d12/dxgi headers by tools/gen-d12-types.py.
+// Mirrors the Windows x64 C ABI layouts for the Direct3D 12 structs used by the Blood host.
+namespace crimson
+
+@repr(C) @derive(Copy) pub struct D3D12_HEAP_PROPERTIES {
+    pub Type: u32 = 0,
+    pub CPUPageProperty: u32 = 0,
+    pub MemoryPoolPreference: u32 = 0,
+    pub CreationNodeMask: u32 = 0,
+    pub VisibleNodeMask: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct DXGI_SAMPLE_DESC {
+    pub Count: u32 = 0,
+    pub Quality: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RESOURCE_DESC {
+    pub Dimension: u32 = 0,
+    pub Alignment: u64 = 0,
+    pub Width: u64 = 0,
+    pub Height: u32 = 0,
+    pub DepthOrArraySize: u16 = 0,
+    pub MipLevels: u16 = 0,
+    pub Format: u32 = 0,
+    pub SampleDesc: DXGI_SAMPLE_DESC = DXGI_SAMPLE_DESC {},
+    pub Layout: u32 = 0,
+    pub Flags: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_COMMAND_QUEUE_DESC {
+    pub Type: u32 = 0,
+    pub Priority: i32 = 0,
+    pub Flags: u32 = 0,
+    pub NodeMask: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_DESCRIPTOR_HEAP_DESC {
+    pub Type: u32 = 0,
+    pub NumDescriptors: u32 = 0,
+    pub Flags: u32 = 0,
+    pub NodeMask: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_BUFFER_SRV {
+    pub FirstElement: u64 = 0,
+    pub NumElements: u32 = 0,
+    pub StructureByteStride: u32 = 0,
+    pub Flags: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEX1D_SRV {
+    pub MostDetailedMip: u32 = 0,
+    pub MipLevels: u32 = 0,
+    pub ResourceMinLODClamp: f32 = 0.0f32,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEX1D_ARRAY_SRV {
+    pub MostDetailedMip: u32 = 0,
+    pub MipLevels: u32 = 0,
+    pub FirstArraySlice: u32 = 0,
+    pub ArraySize: u32 = 0,
+    pub ResourceMinLODClamp: f32 = 0.0f32,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEX2D_SRV {
+    pub MostDetailedMip: u32 = 0,
+    pub MipLevels: u32 = 0,
+    pub PlaneSlice: u32 = 0,
+    pub ResourceMinLODClamp: f32 = 0.0f32,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEX2D_ARRAY_SRV {
+    pub MostDetailedMip: u32 = 0,
+    pub MipLevels: u32 = 0,
+    pub FirstArraySlice: u32 = 0,
+    pub ArraySize: u32 = 0,
+    pub PlaneSlice: u32 = 0,
+    pub ResourceMinLODClamp: f32 = 0.0f32,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEX2DMS_SRV {
+    pub UnusedField_NothingToDefine: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEX2DMS_ARRAY_SRV {
+    pub FirstArraySlice: u32 = 0,
+    pub ArraySize: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEX3D_SRV {
+    pub MostDetailedMip: u32 = 0,
+    pub MipLevels: u32 = 0,
+    pub ResourceMinLODClamp: f32 = 0.0f32,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEXCUBE_SRV {
+    pub MostDetailedMip: u32 = 0,
+    pub MipLevels: u32 = 0,
+    pub ResourceMinLODClamp: f32 = 0.0f32,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEXCUBE_ARRAY_SRV {
+    pub MostDetailedMip: u32 = 0,
+    pub MipLevels: u32 = 0,
+    pub First2DArrayFace: u32 = 0,
+    pub NumCubes: u32 = 0,
+    pub ResourceMinLODClamp: f32 = 0.0f32,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV {
+    pub Location: u64 = 0,
+}
+
+@repr(C, union) @derive(Copy) pub struct D3D12_SHADER_RESOURCE_VIEW_DESC__union_1 {
+    pub Buffer: D3D12_BUFFER_SRV = D3D12_BUFFER_SRV {},
+    pub Texture1D: D3D12_TEX1D_SRV = D3D12_TEX1D_SRV {},
+    pub Texture1DArray: D3D12_TEX1D_ARRAY_SRV = D3D12_TEX1D_ARRAY_SRV {},
+    pub Texture2D: D3D12_TEX2D_SRV = D3D12_TEX2D_SRV {},
+    pub Texture2DArray: D3D12_TEX2D_ARRAY_SRV = D3D12_TEX2D_ARRAY_SRV {},
+    pub Texture2DMS: D3D12_TEX2DMS_SRV = D3D12_TEX2DMS_SRV {},
+    pub Texture2DMSArray: D3D12_TEX2DMS_ARRAY_SRV = D3D12_TEX2DMS_ARRAY_SRV {},
+    pub Texture3D: D3D12_TEX3D_SRV = D3D12_TEX3D_SRV {},
+    pub TextureCube: D3D12_TEXCUBE_SRV = D3D12_TEXCUBE_SRV {},
+    pub TextureCubeArray: D3D12_TEXCUBE_ARRAY_SRV = D3D12_TEXCUBE_ARRAY_SRV {},
+    pub RaytracingAccelerationStructure: D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_SRV {},
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_SHADER_RESOURCE_VIEW_DESC {
+    pub Format: u32 = 0,
+    pub ViewDimension: u32 = 0,
+    pub Shader4ComponentMapping: u32 = 0,
+    pub u: D3D12_SHADER_RESOURCE_VIEW_DESC__union_1 = D3D12_SHADER_RESOURCE_VIEW_DESC__union_1 { Buffer: D3D12_BUFFER_SRV {} },
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_ROOT_SIGNATURE_DESC {
+    pub NumParameters: u32 = 0,
+    pub pParameters: u64 = 0,
+    pub NumStaticSamplers: u32 = 0,
+    pub pStaticSamplers: u64 = 0,
+    pub Flags: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_ROOT_DESCRIPTOR_TABLE {
+    pub NumDescriptorRanges: u32 = 0,
+    pub pDescriptorRanges: u64 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_ROOT_CONSTANTS {
+    pub ShaderRegister: u32 = 0,
+    pub RegisterSpace: u32 = 0,
+    pub Num32BitValues: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_ROOT_DESCRIPTOR {
+    pub ShaderRegister: u32 = 0,
+    pub RegisterSpace: u32 = 0,
+}
+
+@repr(C, union) @derive(Copy) pub struct D3D12_ROOT_PARAMETER__union_2 {
+    pub DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE = D3D12_ROOT_DESCRIPTOR_TABLE {},
+    pub Constants: D3D12_ROOT_CONSTANTS = D3D12_ROOT_CONSTANTS {},
+    pub Descriptor: D3D12_ROOT_DESCRIPTOR = D3D12_ROOT_DESCRIPTOR {},
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_ROOT_PARAMETER {
+    pub ParameterType: u32 = 0,
+    pub u: D3D12_ROOT_PARAMETER__union_2 = D3D12_ROOT_PARAMETER__union_2 { DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {} },
+    pub ShaderVisibility: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_DESCRIPTOR_RANGE {
+    pub RangeType: u32 = 0,
+    pub NumDescriptors: u32 = 0,
+    pub BaseShaderRegister: u32 = 0,
+    pub RegisterSpace: u32 = 0,
+    pub OffsetInDescriptorsFromTableStart: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_STATIC_SAMPLER_DESC {
+    pub Filter: u32 = 0,
+    pub AddressU: u32 = 0,
+    pub AddressV: u32 = 0,
+    pub AddressW: u32 = 0,
+    pub MipLODBias: f32 = 0.0f32,
+    pub MaxAnisotropy: u32 = 0,
+    pub ComparisonFunc: u32 = 0,
+    pub BorderColor: u32 = 0,
+    pub MinLOD: f32 = 0.0f32,
+    pub MaxLOD: f32 = 0.0f32,
+    pub ShaderRegister: u32 = 0,
+    pub RegisterSpace: u32 = 0,
+    pub ShaderVisibility: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_INPUT_ELEMENT_DESC {
+    pub SemanticName: u64 = 0,
+    pub SemanticIndex: u32 = 0,
+    pub Format: u32 = 0,
+    pub InputSlot: u32 = 0,
+    pub AlignedByteOffset: u32 = 0,
+    pub InputSlotClass: u32 = 0,
+    pub InstanceDataStepRate: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_SHADER_BYTECODE {
+    pub pShaderBytecode: u64 = 0,
+    pub BytecodeLength: u64 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_STREAM_OUTPUT_DESC {
+    pub pSODeclaration: u64 = 0,
+    pub NumEntries: u32 = 0,
+    pub pBufferStrides: u64 = 0,
+    pub NumStrides: u32 = 0,
+    pub RasterizedStream: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RENDER_TARGET_BLEND_DESC {
+    pub BlendEnable: i32 = 0,
+    pub LogicOpEnable: i32 = 0,
+    pub SrcBlend: u32 = 0,
+    pub DestBlend: u32 = 0,
+    pub BlendOp: u32 = 0,
+    pub SrcBlendAlpha: u32 = 0,
+    pub DestBlendAlpha: u32 = 0,
+    pub BlendOpAlpha: u32 = 0,
+    pub LogicOp: u32 = 0,
+    pub RenderTargetWriteMask: u8 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_BLEND_DESC {
+    pub AlphaToCoverageEnable: i32 = 0,
+    pub IndependentBlendEnable: i32 = 0,
+    pub RenderTarget: [D3D12_RENDER_TARGET_BLEND_DESC; 8] = [D3D12_RENDER_TARGET_BLEND_DESC {}; 8],
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RASTERIZER_DESC {
+    pub FillMode: u32 = 0,
+    pub CullMode: u32 = 0,
+    pub FrontCounterClockwise: i32 = 0,
+    pub DepthBias: i32 = 0,
+    pub DepthBiasClamp: f32 = 0.0f32,
+    pub SlopeScaledDepthBias: f32 = 0.0f32,
+    pub DepthClipEnable: i32 = 0,
+    pub MultisampleEnable: i32 = 0,
+    pub AntialiasedLineEnable: i32 = 0,
+    pub ForcedSampleCount: u32 = 0,
+    pub ConservativeRaster: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_DEPTH_STENCILOP_DESC {
+    pub StencilFailOp: u32 = 0,
+    pub StencilDepthFailOp: u32 = 0,
+    pub StencilPassOp: u32 = 0,
+    pub StencilFunc: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_DEPTH_STENCIL_DESC {
+    pub DepthEnable: i32 = 0,
+    pub DepthWriteMask: u32 = 0,
+    pub DepthFunc: u32 = 0,
+    pub StencilEnable: i32 = 0,
+    pub StencilReadMask: u8 = 0,
+    pub StencilWriteMask: u8 = 0,
+    pub FrontFace: D3D12_DEPTH_STENCILOP_DESC = D3D12_DEPTH_STENCILOP_DESC {},
+    pub BackFace: D3D12_DEPTH_STENCILOP_DESC = D3D12_DEPTH_STENCILOP_DESC {},
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_INPUT_LAYOUT_DESC {
+    pub pInputElementDescs: u64 = 0,
+    pub NumElements: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_CACHED_PIPELINE_STATE {
+    pub pCachedBlob: u64 = 0,
+    pub CachedBlobSizeInBytes: u64 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+    pub pRootSignature: u64 = 0,
+    pub VS: D3D12_SHADER_BYTECODE = D3D12_SHADER_BYTECODE {},
+    pub PS: D3D12_SHADER_BYTECODE = D3D12_SHADER_BYTECODE {},
+    pub DS: D3D12_SHADER_BYTECODE = D3D12_SHADER_BYTECODE {},
+    pub HS: D3D12_SHADER_BYTECODE = D3D12_SHADER_BYTECODE {},
+    pub GS: D3D12_SHADER_BYTECODE = D3D12_SHADER_BYTECODE {},
+    pub StreamOutput: D3D12_STREAM_OUTPUT_DESC = D3D12_STREAM_OUTPUT_DESC {},
+    pub BlendState: D3D12_BLEND_DESC = D3D12_BLEND_DESC {},
+    pub SampleMask: u32 = 0,
+    pub RasterizerState: D3D12_RASTERIZER_DESC = D3D12_RASTERIZER_DESC {},
+    pub DepthStencilState: D3D12_DEPTH_STENCIL_DESC = D3D12_DEPTH_STENCIL_DESC {},
+    pub InputLayout: D3D12_INPUT_LAYOUT_DESC = D3D12_INPUT_LAYOUT_DESC {},
+    pub IBStripCutValue: u32 = 0,
+    pub PrimitiveTopologyType: u32 = 0,
+    pub NumRenderTargets: u32 = 0,
+    pub RTVFormats: [u32; 8] = [0; 8],
+    pub DSVFormat: u32 = 0,
+    pub SampleDesc: DXGI_SAMPLE_DESC = DXGI_SAMPLE_DESC {},
+    pub NodeMask: u32 = 0,
+    pub CachedPSO: D3D12_CACHED_PIPELINE_STATE = D3D12_CACHED_PIPELINE_STATE {},
+    pub Flags: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RESOURCE_TRANSITION_BARRIER {
+    pub pResource: u64 = 0,
+    pub Subresource: u32 = 0,
+    pub StateBefore: u32 = 0,
+    pub StateAfter: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RESOURCE_ALIASING_BARRIER {
+    pub pResourceBefore: u64 = 0,
+    pub pResourceAfter: u64 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RESOURCE_UAV_BARRIER {
+    pub pResource: u64 = 0,
+}
+
+@repr(C, union) @derive(Copy) pub struct D3D12_RESOURCE_BARRIER__union_3 {
+    pub Transition: D3D12_RESOURCE_TRANSITION_BARRIER = D3D12_RESOURCE_TRANSITION_BARRIER {},
+    pub Aliasing: D3D12_RESOURCE_ALIASING_BARRIER = D3D12_RESOURCE_ALIASING_BARRIER {},
+    pub UAV: D3D12_RESOURCE_UAV_BARRIER = D3D12_RESOURCE_UAV_BARRIER {},
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RESOURCE_BARRIER {
+    pub Type: u32 = 0,
+    pub Flags: u32 = 0,
+    pub u: D3D12_RESOURCE_BARRIER__union_3 = D3D12_RESOURCE_BARRIER__union_3 { Transition: D3D12_RESOURCE_TRANSITION_BARRIER {} },
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_RANGE {
+    pub Begin: u64 = 0,
+    pub End: u64 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_SUBRESOURCE_FOOTPRINT {
+    pub Format: u32 = 0,
+    pub Width: u32 = 0,
+    pub Height: u32 = 0,
+    pub Depth: u32 = 0,
+    pub RowPitch: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+    pub Offset: u64 = 0,
+    pub Footprint: D3D12_SUBRESOURCE_FOOTPRINT = D3D12_SUBRESOURCE_FOOTPRINT {},
+}
+
+@repr(C, union) @derive(Copy) pub struct D3D12_TEXTURE_COPY_LOCATION__union_4 {
+    pub PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT = D3D12_PLACED_SUBRESOURCE_FOOTPRINT {},
+    pub SubresourceIndex: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_TEXTURE_COPY_LOCATION {
+    pub pResource: u64 = 0,
+    pub Type: u32 = 0,
+    pub u: D3D12_TEXTURE_COPY_LOCATION__union_4 = D3D12_TEXTURE_COPY_LOCATION__union_4 { PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {} },
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_VIEWPORT {
+    pub TopLeftX: f32 = 0.0f32,
+    pub TopLeftY: f32 = 0.0f32,
+    pub Width: f32 = 0.0f32,
+    pub Height: f32 = 0.0f32,
+    pub MinDepth: f32 = 0.0f32,
+    pub MaxDepth: f32 = 0.0f32,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_VERTEX_BUFFER_VIEW {
+    pub BufferLocation: u64 = 0,
+    pub SizeInBytes: u32 = 0,
+    pub StrideInBytes: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct DXGI_SWAP_CHAIN_DESC1 {
+    pub Width: u32 = 0,
+    pub Height: u32 = 0,
+    pub Format: u32 = 0,
+    pub Stereo: i32 = 0,
+    pub SampleDesc: DXGI_SAMPLE_DESC = DXGI_SAMPLE_DESC {},
+    pub BufferUsage: u32 = 0,
+    pub BufferCount: u32 = 0,
+    pub Scaling: u32 = 0,
+    pub SwapEffect: u32 = 0,
+    pub AlphaMode: u32 = 0,
+    pub Flags: u32 = 0,
+}
+
+@repr(C) @derive(Copy) pub struct D3D12_BOX {
+    pub left: u32 = 0,
+    pub top: u32 = 0,
+    pub front: u32 = 0,
+    pub right: u32 = 0,
+    pub bottom: u32 = 0,
+    pub back: u32 = 0,
+}
+
+
+@repr(C) @derive(Copy) pub struct D12Guid {
+    pub data1: u32 = 0u32,
+    pub data2: u16 = 0u16,
+    pub data3: u16 = 0u16,
+    pub data4: [u8; 8] = [0; 8],
+}
+pub const IID_ID3D12CommandAllocator: D12Guid = D12Guid { data1: 0x6102DEE4u32, data2: 0xAF59u16, data3: 0x4B09u16, data4: [0xB9u8, 0x99u8, 0xB4u8, 0x4Du8, 0x73u8, 0xF0u8, 0x9Bu8, 0x24u8] }
+pub const IID_ID3D12CommandQueue: D12Guid = D12Guid { data1: 0x0EC870A6u32, data2: 0x5D7Eu16, data3: 0x4C22u16, data4: [0x8Cu8, 0xFCu8, 0x5Bu8, 0xAAu8, 0xE0u8, 0x76u8, 0x16u8, 0xEDu8] }
+pub const IID_ID3D12DescriptorHeap: D12Guid = D12Guid { data1: 0x8EFB471Du32, data2: 0x616Cu16, data3: 0x4F49u16, data4: [0x90u8, 0xF7u8, 0x12u8, 0x7Bu8, 0xB7u8, 0x63u8, 0xFAu8, 0x51u8] }
+pub const IID_ID3D12Device: D12Guid = D12Guid { data1: 0x189819F1u32, data2: 0x1DB6u16, data3: 0x4B57u16, data4: [0xBEu8, 0x54u8, 0x18u8, 0x21u8, 0x33u8, 0x9Bu8, 0x85u8, 0xF7u8] }
+pub const IID_ID3D12Fence: D12Guid = D12Guid { data1: 0x0A753DCFu32, data2: 0xC4D8u16, data3: 0x4B91u16, data4: [0xADu8, 0xF6u8, 0xBEu8, 0x5Au8, 0x60u8, 0xD9u8, 0x5Au8, 0x76u8] }
+pub const IID_ID3D12GraphicsCommandList: D12Guid = D12Guid { data1: 0x5B160D0Fu32, data2: 0xAC1Bu16, data3: 0x4185u16, data4: [0x8Bu8, 0xA8u8, 0xB3u8, 0xAEu8, 0x42u8, 0xA5u8, 0xA4u8, 0x55u8] }
+pub const IID_ID3D12PipelineState: D12Guid = D12Guid { data1: 0x765A30F3u32, data2: 0xF624u16, data3: 0x4C6Fu16, data4: [0xA8u8, 0x28u8, 0xACu8, 0xE9u8, 0x48u8, 0x62u8, 0x24u8, 0x45u8] }
+pub const IID_ID3D12Resource: D12Guid = D12Guid { data1: 0x696442BEu32, data2: 0xA72Eu16, data3: 0x4059u16, data4: [0xBCu8, 0x79u8, 0x5Bu8, 0x5Cu8, 0x98u8, 0x04u8, 0x0Fu8, 0xADu8] }
+pub const IID_ID3D12RootSignature: D12Guid = D12Guid { data1: 0xC54A6B66u32, data2: 0x72DFu16, data3: 0x4EE8u16, data4: [0x8Bu8, 0xE5u8, 0xA9u8, 0x46u8, 0xA1u8, 0x42u8, 0x92u8, 0x14u8] }
+pub const IID_IDXGIFactory2: D12Guid = D12Guid { data1: 0x50C83A1Cu32, data2: 0xE072u16, data3: 0x4C48u16, data4: [0x87u8, 0xB0u8, 0x36u8, 0x30u8, 0xFAu8, 0x36u8, 0xA6u8, 0xD0u8] }
+pub const IID_IDXGISwapChain3: D12Guid = D12Guid { data1: 0x94D99BDBu32, data2: 0xF1F8u16, data3: 0x4AB0u16, data4: [0xB2u8, 0x36u8, 0x7Du8, 0xA0u8, 0x17u8, 0x0Eu8, 0xDAu8, 0xB1u8] }
+
+pub const D3D12_BLEND_INV_SRC_ALPHA: u32 = 6u32;
+pub const D3D12_BLEND_ONE: u32 = 2u32;
+pub const D3D12_BLEND_OP_ADD: u32 = 1u32;
+pub const D3D12_COLOR_WRITE_ENABLE_ALL: u32 = 15u32;
+pub const D3D12_COMMAND_LIST_TYPE_DIRECT: u32 = 0u32;
+pub const D3D12_COMPARISON_FUNC_NEVER: u32 = 1u32;
+pub const D3D12_CULL_MODE_NONE: u32 = 1u32;
+pub const D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING: u32 = 5768u32;
+pub const D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE: u32 = 1u32;
+pub const D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV: u32 = 0u32;
+pub const D3D12_DESCRIPTOR_HEAP_TYPE_RTV: u32 = 2u32;
+pub const D3D12_DESCRIPTOR_RANGE_TYPE_SRV: u32 = 0u32;
+pub const D3D12_FENCE_FLAG_NONE: u32 = 0u32;
+pub const D3D12_FILL_MODE_SOLID: u32 = 3u32;
+pub const D3D12_FILTER_MIN_MAG_MIP_POINT: u32 = 0u32;
+pub const D3D12_HEAP_FLAG_NONE: u32 = 0u32;
+pub const D3D12_HEAP_TYPE_DEFAULT: u32 = 1u32;
+pub const D3D12_HEAP_TYPE_READBACK: u32 = 3u32;
+pub const D3D12_HEAP_TYPE_UPLOAD: u32 = 2u32;
+pub const D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA: u32 = 0u32;
+pub const D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE: u32 = 3u32;
+pub const D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES: u32 = 4294967295u32;
+pub const D3D12_RESOURCE_BARRIER_TYPE_TRANSITION: u32 = 0u32;
+pub const D3D12_RESOURCE_DIMENSION_BUFFER: u32 = 1u32;
+pub const D3D12_RESOURCE_DIMENSION_TEXTURE2D: u32 = 3u32;
+pub const D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET: u32 = 1u32;
+pub const D3D12_RESOURCE_FLAG_NONE: u32 = 0u32;
+pub const D3D12_RESOURCE_STATE_COPY_DEST: u32 = 1024u32;
+pub const D3D12_RESOURCE_STATE_COPY_SOURCE: u32 = 2048u32;
+pub const D3D12_RESOURCE_STATE_GENERIC_READ: u32 = 2755u32;
+pub const D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE: u32 = 128u32;
+pub const D3D12_RESOURCE_STATE_PRESENT: u32 = 0u32;
+pub const D3D12_RESOURCE_STATE_RENDER_TARGET: u32 = 4u32;
+pub const D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS: u32 = 1u32;
+pub const D3D12_ROOT_PARAMETER_TYPE_SRV: u32 = 3u32;
+pub const D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT: u32 = 1u32;
+pub const D3D12_SHADER_VISIBILITY_PIXEL: u32 = 5u32;
+pub const D3D12_SHADER_VISIBILITY_VERTEX: u32 = 1u32;
+pub const D3D12_SRV_DIMENSION_TEXTURE2D: u32 = 4u32;
+pub const D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK: u32 = 1u32;
+pub const D3D12_TEXTURE_ADDRESS_MODE_CLAMP: u32 = 3u32;
+pub const D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT: u32 = 1u32;
+pub const D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX: u32 = 0u32;
+pub const D3D12_TEXTURE_LAYOUT_ROW_MAJOR: u32 = 1u32;
+pub const D3D12_TEXTURE_LAYOUT_UNKNOWN: u32 = 0u32;
+pub const D3DCOMPILE_OPTIMIZATION_LEVEL3: u32 = 32768u32;
+pub const D3D_FEATURE_LEVEL_11_0: u32 = 45056u32;
+pub const D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST: u32 = 4u32;
+pub const D3D_ROOT_SIGNATURE_VERSION_1: u32 = 1u32;
+pub const DXGI_FORMAT_B8G8R8A8_UNORM: u32 = 87u32;
+pub const DXGI_FORMAT_R32G32_FLOAT: u32 = 16u32;
+pub const DXGI_FORMAT_R8G8B8A8_UNORM: u32 = 28u32;
+pub const DXGI_FORMAT_R8_UNORM: u32 = 61u32;
+pub const DXGI_SWAP_EFFECT_FLIP_DISCARD: u32 = 4u32;
+pub const DXGI_USAGE_RENDER_TARGET_OUTPUT: u32 = 32u32;
+pub const D3D12_FLOAT32_MAX: f32 = 3.402823466e+38f32;

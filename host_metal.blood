@@ -1,0 +1,363 @@
+/// Pure-Blood Metal backend (macOS, untested locally): SDL2 Metal view + CAMetalLayer driven through
+/// the Objective-C runtime (objc_msgSend via @indirect) and the Metal framework. MSL source is
+/// embedded as Blood text and compiled at launch with newLibraryWithSource:options:error:.
+namespace crimson
+
+const MAC_MSL: str = r"#include <metal_stdlib>
+using namespace metal;
+struct VIn { float2 pos [[attribute(0)]]; float2 uv [[attribute(1)]]; uchar4 color [[attribute(2)]]; };
+struct VOut { float4 position [[position]]; float2 uv; float4 color; };
+vertex VOut cr_vs(VIn in [[stage_in]], constant float2 &view [[buffer(1)]]) {
+    VOut o;
+    float2 n = float2(in.pos.x / view.x, in.pos.y / view.y);
+    o.position = float4(n.x * 2.0 - 1.0, 1.0 - n.y * 2.0, 0.0, 1.0);
+    o.uv = in.uv;
+    o.color = float4(in.color) / 255.0;
+    return o;
+}
+fragment float4 cr_fs(VOut in [[stage_in]], texture2d<float> atlas [[texture(0)]], sampler samp [[sampler(0)]]) {
+    float a = atlas.sample(samp, in.uv).r * in.color.a;
+    return float4(in.color.rgb * a, a);
+}
+"
+
+@repr(C) @derive(Copy)
+pub struct MtlClearColor {
+    pub r: f64 = 0.0f64,
+    pub g: f64 = 0.0f64,
+    pub b: f64 = 0.0f64,
+    pub a: f64 = 0.0f64,
+}
+
+@repr(C) @derive(Copy)
+pub struct MtlCGSize {
+    pub w: f64 = 0.0f64,
+    pub h: f64 = 0.0f64,
+}
+
+@repr(C) @derive(Copy)
+pub struct MtlOrigin {
+    pub x: u64 = 0u64,
+    pub y: u64 = 0u64,
+    pub z: u64 = 0u64,
+}
+
+@repr(C) @derive(Copy)
+pub struct MtlSize {
+    pub w: u64 = 0u64,
+    pub h: u64 = 0u64,
+    pub d: u64 = 0u64,
+}
+
+@repr(C) @derive(Copy)
+pub struct MtlRegion {
+    pub x: u64 = 0u64,
+    pub y: u64 = 0u64,
+    pub z: u64 = 0u64,
+    pub w: u64 = 0u64,
+    pub h: u64 = 0u64,
+    pub d: u64 = 0u64,
+}
+
+pub shareable extern service Mac {
+    fn dlsym(handle: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn objc_getClass(name: std.ffi.CStr) -> u64 = "objc_getClass";
+    fn sel_registerName(name: std.ffi.CStr) -> u64 = "sel_registerName";
+    fn mtl_create_default_device() -> u64 = "MTLCreateSystemDefaultDevice";
+    fn autorelease_pool_push() -> u64 = "objc_autoreleasePoolPush";
+    fn autorelease_pool_pop(tok: u64) = "objc_autoreleasePoolPop";
+    @indirect fn send0(fp: u64, recv: u64, sel: u64) -> u64;
+    @indirect fn send1(fp: u64, recv: u64, sel: u64, a: u64) -> u64;
+    @indirect fn send2(fp: u64, recv: u64, sel: u64, a: u64, b: u64) -> u64;
+    @indirect fn send3(fp: u64, recv: u64, sel: u64, a: u64, b: u64, c: u64) -> u64;
+    @indirect fn send4(fp: u64, recv: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64;
+    @indirect fn send_clear(fp: u64, recv: u64, sel: u64, c: MtlClearColor) -> u64;
+    @indirect fn send_size(fp: u64, recv: u64, sel: u64, s: MtlCGSize) -> u64;
+    @indirect fn send_region(fp: u64, recv: u64, sel: u64, r: MtlRegion, level: u64, bytes: u64, row: u64) -> u64;
+    @indirect fn send_blit(fp: u64, recv: u64, sel: u64, tex: u64, slice: u64, level: u64, origin: MtlOrigin, size: MtlSize, buf: u64, off: u64, bpr: u64, bpi: u64) -> u64;
+}
+
+// Metal enum values (from Metal.framework headers).
+priv const MTL_PIXEL_R8_UNORM: u64 = 10u64
+priv const MTL_PIXEL_RGBA8_UNORM: u64 = 70u64
+priv const MTL_PIXEL_BGRA8_UNORM: u64 = 80u64
+priv const MTL_VFLOAT2: u64 = 2u64
+priv const MTL_VUCHAR4_NORMALIZED: u64 = 48u64
+priv const MTL_STEP_PER_VERTEX: u64 = 1u64
+priv const MTL_BLEND_ONE: u64 = 1u64
+priv const MTL_BLEND_ONE_MINUS_SRC_ALPHA: u64 = 5u64
+priv const MTL_SAMPLER_NEAREST: u64 = 0u64
+priv const MTL_ADDRESS_CLAMP_TO_EDGE: u64 = 0u64
+priv const MTL_USAGE_SHADER_READ: u64 = 1u64
+priv const MTL_USAGE_CAPTURE: u64 = 5u64
+priv const MTL_STORAGE_SHARED: u64 = 0u64
+priv const MTL_LOAD_CLEAR: u64 = 2u64
+priv const MTL_STORE_STORE: u64 = 1u64
+priv const MTL_PRIM_TRIANGLE: u64 = 3u64
+
+pub struct HostMetal {
+    pub ready: bool = false,
+    pub capture: bool = false,
+    pub dev: u64 = 0u64,
+    pub queue: u64 = 0u64,
+    pub pipe: u64 = 0u64,
+    pub sampler: u64 = 0u64,
+    pub atlas: u64 = 0u64,
+    pub view: u64 = 0u64,
+    pub layer: u64 = 0u64,
+    pub cap_w: u32 = 0u32,
+    pub cap_h: u32 = 0u32,
+    pub cap_tex: u64 = 0u64,
+    pub cap_map: u64 = 0u64,
+    pub msg_send: u64 = 0u64,
+    pub note: str = "",
+}
+
+pub fn HostMetal.new() -> HostMetal {
+    HostMetal {}
+}
+
+priv fn mac_sel(name: std.ffi.CStr) -> u64 needs { Mac } {
+    Mac.sel_registerName(name)
+}
+
+priv fn m0(s: HostMetal, recv: u64, name: std.ffi.CStr) -> u64 needs { Mac } {
+    Mac.send0(s.msg_send, recv, mac_sel(name))
+}
+
+priv fn m1(s: HostMetal, recv: u64, name: std.ffi.CStr, a: u64) -> u64 needs { Mac } {
+    Mac.send1(s.msg_send, recv, mac_sel(name), a)
+}
+
+priv fn m2(s: HostMetal, recv: u64, name: std.ffi.CStr, a: u64, b: u64) -> u64 needs { Mac } {
+    Mac.send2(s.msg_send, recv, mac_sel(name), a, b)
+}
+
+priv fn m3(s: HostMetal, recv: u64, name: std.ffi.CStr, a: u64, b: u64, c: u64) -> u64 needs { Mac } {
+    Mac.send3(s.msg_send, recv, mac_sel(name), a, b, c)
+}
+
+priv fn m4(s: HostMetal, recv: u64, name: std.ffi.CStr, a: u64, b: u64, c: u64, d: u64) -> u64 needs { Mac } {
+    Mac.send4(s.msg_send, recv, mac_sel(name), a, b, c, d)
+}
+
+priv fn mac_cls(name: std.ffi.CStr) -> u64 needs { Mac } {
+    Mac.objc_getClass(name)
+}
+
+priv fn mac_nsstr(s: HostMetal, text: std.ffi.CStr) -> u64 needs { Mac } {
+    m1(s, mac_cls(c"NSString"), c"stringWithUTF8String:", text.as_ptr())
+}
+
+priv fn mac_new_obj(s: HostMetal, cls_name: std.ffi.CStr) -> u64 needs { Mac } {
+    let cls: u64 = mac_cls(cls_name)
+    let inst: u64 = m1(s, cls, c"alloc", 0u64)
+    m0(s, inst, c"init")
+}
+
+pub fn HostMetal.init(mut s: HostMetal, win: u64, want_w: u32, want_h: u32) -> bool
+    needs { Mac, Sdl, Crt, std.Unsafe } {
+    s.capture = win == 0u64
+    let pool: u64 = Mac.autorelease_pool_push()
+    defer Mac.autorelease_pool_pop(pool)
+    s.msg_send = Mac.dlsym(0xFFFFFFFFFFFFFFFEu64, c"objc_msgSend")
+    if s.msg_send == 0u64 { s.note = "objc_msgSend not found"; return false }
+    s.dev = Mac.mtl_create_default_device()
+    if s.dev == 0u64 { s.note = "no Metal device"; return false }
+    s.queue = m0(s, s.dev, c"newCommandQueue")
+    if s.queue == 0u64 { s.note = "newCommandQueue failed"; return false }
+
+    let src_ptr: u64 = raw_cstr(std.bytes.of_str(MAC_MSL))
+    let src_str: u64 = m1(s, mac_cls(c"NSString"), c"stringWithUTF8String:", src_ptr)
+    raw_free(src_ptr)
+    let lib: u64 = m3(s, s.dev, c"newLibraryWithSource:options:error:", src_str, 0u64, 0u64)
+    if lib == 0u64 { s.note = "MSL compile failed"; return false }
+    let vs: u64 = m1(s, lib, c"newFunctionWithName:", mac_nsstr(s, c"cr_vs"))
+    let fs: u64 = m1(s, lib, c"newFunctionWithName:", mac_nsstr(s, c"cr_fs"))
+    if vs == 0u64 || fs == 0u64 { s.note = "shader function lookup failed"; return false }
+
+    let vd: u64 = mac_new_obj(s, c"MTLVertexDescriptor")
+    let attrs: u64 = m0(s, vd, c"attributes")
+    let a0: u64 = m1(s, attrs, c"objectAtIndexedSubscript:", 0u64)
+    m1(s, a0, c"setFormat:", MTL_VFLOAT2)
+    m1(s, a0, c"setOffset:", 0u64)
+    m1(s, a0, c"setBufferIndex:", 0u64)
+    let a1: u64 = m1(s, attrs, c"objectAtIndexedSubscript:", 1u64)
+    m1(s, a1, c"setFormat:", MTL_VFLOAT2)
+    m1(s, a1, c"setOffset:", 8u64)
+    m1(s, a1, c"setBufferIndex:", 0u64)
+    let a2: u64 = m1(s, attrs, c"objectAtIndexedSubscript:", 2u64)
+    m1(s, a2, c"setFormat:", MTL_VUCHAR4_NORMALIZED)
+    m1(s, a2, c"setOffset:", 16u64)
+    m1(s, a2, c"setBufferIndex:", 0u64)
+    let layouts: u64 = m0(s, vd, c"layouts")
+    let l0: u64 = m1(s, layouts, c"objectAtIndexedSubscript:", 0u64)
+    m1(s, l0, c"setStride:", 20u64)
+    m1(s, l0, c"setStepFunction:", MTL_STEP_PER_VERTEX)
+
+    let pd: u64 = mac_new_obj(s, c"MTLRenderPipelineDescriptor")
+    m1(s, pd, c"setVertexFunction:", vs)
+    m1(s, pd, c"setFragmentFunction:", fs)
+    m1(s, pd, c"setVertexDescriptor:", vd)
+    let catts: u64 = m0(s, pd, c"colorAttachments")
+    let ca0: u64 = m1(s, catts, c"objectAtIndexedSubscript:", 0u64)
+    let pfmt: u64 = if s.capture { MTL_PIXEL_RGBA8_UNORM } else { MTL_PIXEL_BGRA8_UNORM }
+    m1(s, ca0, c"setPixelFormat:", pfmt)
+    m1(s, ca0, c"setBlendingEnabled:", 1u64)
+    m1(s, ca0, c"setSourceRGBBlendFactor:", MTL_BLEND_ONE)
+    m1(s, ca0, c"setDestinationRGBBlendFactor:", MTL_BLEND_ONE_MINUS_SRC_ALPHA)
+    m1(s, ca0, c"setSourceAlphaBlendFactor:", MTL_BLEND_ONE)
+    m1(s, ca0, c"setDestinationAlphaBlendFactor:", MTL_BLEND_ONE_MINUS_SRC_ALPHA)
+    s.pipe = m2(s, s.dev, c"newRenderPipelineStateWithDescriptor:error:", pd, 0u64)
+    m0(s, pd, c"release")
+    m0(s, vd, c"release")
+    m0(s, vs, c"release")
+    m0(s, fs, c"release")
+    m0(s, lib, c"release")
+    if s.pipe == 0u64 { s.note = "pipeline failed"; return false }
+
+    let sd: u64 = mac_new_obj(s, c"MTLSamplerDescriptor")
+    m1(s, sd, c"setMinFilter:", MTL_SAMPLER_NEAREST)
+    m1(s, sd, c"setMagFilter:", MTL_SAMPLER_NEAREST)
+    m1(s, sd, c"setSAddressMode:", MTL_ADDRESS_CLAMP_TO_EDGE)
+    m1(s, sd, c"setTAddressMode:", MTL_ADDRESS_CLAMP_TO_EDGE)
+    s.sampler = m1(s, s.dev, c"newSamplerStateWithDescriptor:", sd)
+    m0(s, sd, c"release")
+    if s.sampler == 0u64 { s.note = "sampler failed"; return false }
+
+    let td_cls: u64 = mac_cls(c"MTLTextureDescriptor")
+    let td: u64 = m4(s, td_cls, c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:", MTL_PIXEL_R8_UNORM, 2048u64, 2048u64, 0u64)
+    m1(s, td, c"setUsage:", MTL_USAGE_SHADER_READ)
+    m1(s, td, c"setStorageMode:", MTL_STORAGE_SHARED)
+    s.atlas = m1(s, s.dev, c"newTextureWithDescriptor:", td)
+    if s.atlas == 0u64 { s.note = "atlas texture failed"; return false }
+
+    if !s.capture {
+        s.view = Sdl.SDL_Metal_CreateView(win)
+        if s.view == 0u64 { s.note = "SDL_Metal_CreateView failed"; return false }
+        s.layer = Sdl.SDL_Metal_GetLayer(s.view)
+        if s.layer == 0u64 { s.note = "SDL_Metal_GetLayer failed"; return false }
+        m1(s, s.layer, c"setDevice:", s.dev)
+        m1(s, s.layer, c"setPixelFormat:", MTL_PIXEL_BGRA8_UNORM)
+        m1(s, s.layer, c"setFramebufferOnly:", 1u64)
+        m1(s, s.layer, c"setMagnificationFilter:", mac_nsstr(s, c"nearest"))
+        m1(s, s.layer, c"setContentsGravity:", mac_nsstr(s, c"topLeft"))
+        let dw: i32 = 0i32
+        let dh: i32 = 0i32
+        Sdl.SDL_Metal_GetDrawableSize(win, mut dw, mut dh)
+        if dw > 0i32 && dh > 0i32 {
+            let sz: MtlCGSize = MtlCGSize { w: dw.to_f64(), h: dh.to_f64() }
+            Mac.send_size(s.msg_send, s.layer, mac_sel(c"setDrawableSize:"), sz)
+        }
+    } else {
+        s.cap_w = if want_w > 0u32 { want_w } else { 1u32 }
+        s.cap_h = if want_h > 0u32 { want_h } else { 1u32 }
+        s.cap_map = raw_alloc(s.cap_w.to_u64() * s.cap_h.to_u64() * 4u64)
+        if s.cap_map == 0u64 { s.note = "capture buffer failed"; return false }
+        let cd: u64 = m4(s, td_cls, c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:", MTL_PIXEL_RGBA8_UNORM, s.cap_w.to_u64(), s.cap_h.to_u64(), 0u64)
+        m1(s, cd, c"setUsage:", MTL_USAGE_CAPTURE)
+        m1(s, cd, c"setStorageMode:", MTL_STORAGE_SHARED)
+        s.cap_tex = m1(s, s.dev, c"newTextureWithDescriptor:", cd)
+        if s.cap_tex == 0u64 { s.note = "capture texture failed"; return false }
+    }
+    s.ready = true
+    true
+}
+
+pub fn HostMetal.upload_atlas(mut s: HostMetal, r8_addr: u64, w: u32, h: u32) -> bool needs { Mac } {
+    if !s.ready || s.atlas == 0u64 || r8_addr == 0u64 { return false }
+    let pool: u64 = Mac.autorelease_pool_push()
+    defer Mac.autorelease_pool_pop(pool)
+    let reg: MtlRegion = MtlRegion { x: 0u64, y: 0u64, z: 0u64, w: w.to_u64(), h: h.to_u64(), d: 1u64 }
+    let _ = Mac.send_region(s.msg_send, s.atlas, mac_sel(c"replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), reg, 0u64, r8_addr, w.to_u64())
+    true
+}
+
+pub fn HostMetal.present(mut s: HostMetal, verts: u64, count: u32, w: i32, h: i32, clear_rgb: u32) -> bool
+    needs { Mac, Crt, std.Unsafe } {
+    if !s.ready || s.pipe == 0u64 || s.dev == 0u64 { return false }
+    if !s.capture && (w <= 0i32 || h <= 0i32) { return false }
+    let pool: u64 = Mac.autorelease_pool_push()
+    defer Mac.autorelease_pool_pop(pool)
+    let target: u64 = 0u64
+    let drawable: u64 = 0u64
+    let fw: u32 = if s.capture { s.cap_w } else { w.to_u32() }
+    let fh: u32 = if s.capture { s.cap_h } else { h.to_u32() }
+    if s.capture {
+        target = s.cap_tex
+    } else {
+        let sz: MtlCGSize = MtlCGSize { w: w.to_f64(), h: h.to_f64() }
+        Mac.send_size(s.msg_send, s.layer, mac_sel(c"setDrawableSize:"), sz)
+        drawable = m0(s, s.layer, c"nextDrawable")
+        if drawable == 0u64 { return false }
+        target = m0(s, drawable, c"texture")
+    }
+    let rpd: u64 = m0(s, mac_cls(c"MTLRenderPassDescriptor"), c"renderPassDescriptor")
+    let atts: u64 = m0(s, rpd, c"colorAttachments")
+    let ca0: u64 = m1(s, atts, c"objectAtIndexedSubscript:", 0u64)
+    m1(s, ca0, c"setTexture:", target)
+    m1(s, ca0, c"setLoadAction:", MTL_LOAD_CLEAR)
+    m1(s, ca0, c"setStoreAction:", MTL_STORE_STORE)
+    let cc: MtlClearColor = MtlClearColor {
+        r: ((clear_rgb >> 16u32) & 0xFFu32).to_f64() / 255.0f64,
+        g: ((clear_rgb >> 8u32) & 0xFFu32).to_f64() / 255.0f64,
+        b: (clear_rgb & 0xFFu32).to_f64() / 255.0f64,
+        a: 1.0f64,
+    }
+    Mac.send_clear(s.msg_send, ca0, mac_sel(c"setClearColor:"), cc)
+    let cb: u64 = m0(s, s.queue, c"commandBuffer")
+    let enc: u64 = m1(s, cb, c"renderCommandEncoderWithDescriptor:", rpd)
+    let held_vb: u64 = 0u64
+    if count > 0u32 {
+        let nbytes: u64 = count.to_u64() * 20u64
+        held_vb = m3(s, s.dev, c"newBufferWithBytes:length:options:", verts, nbytes, 0u64)
+        let view_addr: u64 = raw_alloc(8u64)
+        raw_put_f32(view_addr, fw.to_f32())
+        raw_put_f32(view_addr + 4u64, fh.to_f32())
+        let _ = m1(s, enc, c"setRenderPipelineState:", s.pipe)
+        let _ = m3(s, enc, c"setVertexBuffer:offset:atIndex:", held_vb, 0u64, 0u64)
+        let _ = m3(s, enc, c"setVertexBytes:length:atIndex:", view_addr, 8u64, 1u64)
+        let _ = m2(s, enc, c"setFragmentTexture:atIndex:", s.atlas, 0u64)
+        let _ = m2(s, enc, c"setFragmentSamplerState:atIndex:", s.sampler, 0u64)
+        let _ = m3(s, enc, c"drawPrimitives:vertexStart:vertexCount:", MTL_PRIM_TRIANGLE, 0u64, count.to_u64())
+        let _ = m0(s, enc, c"endEncoding")
+        raw_free(view_addr)
+    } else {
+        let _ = m0(s, enc, c"endEncoding")
+    }
+    if s.capture {
+        let nbytes: u64 = fw.to_u64() * fh.to_u64() * 4u64
+        let rb: u64 = m2(s, s.dev, c"newBufferWithLength:options:", nbytes, 0u64)
+        let bl: u64 = m0(s, cb, c"blitCommandEncoder")
+        let origin: MtlOrigin = MtlOrigin { x: 0u64, y: 0u64, z: 0u64 }
+        let size: MtlSize = MtlSize { w: fw.to_u64(), h: fh.to_u64(), d: 1u64 }
+        let bpr: u64 = fw.to_u64() * 4u64
+        let _ = Mac.send_blit(s.msg_send, bl, mac_sel(c"copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:"), s.cap_tex, 0u64, 0u64, origin, size, rb, 0u64, bpr, nbytes)
+        let _ = m0(s, bl, c"endEncoding")
+        let _ = m0(s, cb, c"commit")
+        let _ = m0(s, cb, c"waitUntilCompleted")
+        let contents: u64 = m0(s, rb, c"contents")
+        raw_copy(s.cap_map, contents, nbytes)
+        let _ = m0(s, rb, c"release")
+        if held_vb != 0u64 { let _ = m0(s, held_vb, c"release") }
+        return true
+    }
+    let _ = m1(s, cb, c"presentDrawable:", drawable)
+    let _ = m0(s, cb, c"commit")
+    if held_vb != 0u64 { let _ = m0(s, held_vb, c"release") }
+    true
+}
+
+pub fn HostMetal.shutdown(mut s: HostMetal) needs { Mac, Sdl, Crt, std.Unsafe } {
+    if s.dev == 0u64 { s.ready = false; return }
+    if s.view != 0u64 { Sdl.SDL_Metal_DestroyView(s.view); s.view = 0u64 }
+    if s.pipe != 0u64 { let _ = m0(s, s.pipe, c"release"); s.pipe = 0u64 }
+    if s.sampler != 0u64 { let _ = m0(s, s.sampler, c"release"); s.sampler = 0u64 }
+    if s.atlas != 0u64 { let _ = m0(s, s.atlas, c"release"); s.atlas = 0u64 }
+    if s.cap_tex != 0u64 { let _ = m0(s, s.cap_tex, c"release"); s.cap_tex = 0u64 }
+    if s.queue != 0u64 { let _ = m0(s, s.queue, c"release"); s.queue = 0u64 }
+    if s.dev != 0u64 { let _ = m0(s, s.dev, c"release"); s.dev = 0u64 }
+    if s.cap_map != 0u64 { raw_free(s.cap_map); s.cap_map = 0u64 }
+    s.layer = 0u64
+    s.ready = false
+}

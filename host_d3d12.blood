@@ -1,0 +1,902 @@
+/// Pure-Blood Direct3D 12 backend (Windows, untested locally): D3D12 device, DXGI flip-model
+/// swapchain, root signature, PSO, command list and readback driven through COM vtables (@indirect).
+/// HLSL is embedded as Blood text and compiled at launch with D3DCompile.
+namespace crimson
+
+const D12_HLSL: str = r"cbuffer ViewCB : register(b0) { float2 viewSize; float2 pad; };
+struct VSIn { float2 pos : POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; };
+struct PSIn { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; float4 color : COLOR0; };
+PSIn VSMain(VSIn i) {
+    PSIn o;
+    o.pos = float4(i.pos.x / viewSize.x * 2.0 - 1.0, 1.0 - i.pos.y / viewSize.y * 2.0, 0.0, 1.0);
+    o.uv = i.uv; o.color = i.color; return o;
+}
+Texture2D<float> atlasTex : register(t0);
+SamplerState atlasSamp : register(s0);
+float4 PSMain(PSIn i) : SV_Target {
+    float a = atlasTex.Sample(atlasSamp, i.uv).r * i.color.a;
+    return float4(i.color.rgb * a, a);
+}
+"
+
+const D12_NUM_RT: u64 = 2u64
+const D12_ATLAS_DIM: u32 = 2048u32
+
+// IUnknown and interface vtable indices (from the Direct3D 12 / DXGI headers).
+priv const VT_QI: u64 = 0u64
+priv const VT_RELEASE: u64 = 2u64
+priv const VT_DEV_CREATE_QUEUE: u64 = 8u64
+priv const VT_DEV_CREATE_ALLOC: u64 = 9u64
+priv const VT_DEV_CREATE_PSO: u64 = 10u64
+priv const VT_DEV_CREATE_LIST: u64 = 12u64
+priv const VT_DEV_CREATE_HEAP: u64 = 14u64
+priv const VT_DEV_HEAP_INC: u64 = 15u64
+priv const VT_DEV_CREATE_ROOT: u64 = 16u64
+priv const VT_DEV_CREATE_SRV: u64 = 18u64
+priv const VT_DEV_CREATE_RTV: u64 = 20u64
+priv const VT_DEV_CREATE_RES: u64 = 27u64
+priv const VT_DEV_CREATE_FENCE: u64 = 36u64
+priv const VT_QUEUE_EXECUTE: u64 = 10u64
+priv const VT_QUEUE_SIGNAL: u64 = 14u64
+priv const VT_ALLOC_RESET: u64 = 8u64
+priv const VT_LIST_CLOSE: u64 = 9u64
+priv const VT_LIST_RESET: u64 = 10u64
+priv const VT_LIST_DRAW: u64 = 12u64
+priv const VT_LIST_COPY_TEX: u64 = 16u64
+priv const VT_LIST_TOPOLOGY: u64 = 20u64
+priv const VT_LIST_VIEWPORTS: u64 = 21u64
+priv const VT_LIST_SCISSORS: u64 = 22u64
+priv const VT_LIST_SET_PSO: u64 = 25u64
+priv const VT_LIST_BARRIER: u64 = 26u64
+priv const VT_LIST_HEAPS: u64 = 28u64
+priv const VT_LIST_ROOT_SIG: u64 = 30u64
+priv const VT_LIST_CONSTANTS: u64 = 36u64
+priv const VT_LIST_SRV_ROOT: u64 = 40u64
+priv const VT_LIST_VB: u64 = 44u64
+priv const VT_LIST_OM: u64 = 46u64
+priv const VT_LIST_CLEAR: u64 = 48u64
+priv const VT_HEAP_CPU_START: u64 = 9u64
+priv const VT_RES_MAP: u64 = 8u64
+priv const VT_RES_UNMAP: u64 = 9u64
+priv const VT_RES_GPU_VA: u64 = 11u64
+priv const VT_FENCE_EVENT: u64 = 9u64
+priv const VT_FACTORY_SWAPCHAIN: u64 = 15u64
+priv const VT_SWAP_PRESENT: u64 = 8u64
+priv const VT_SWAP_GETBUFFER: u64 = 9u64
+priv const VT_SWAP_CURRENT: u64 = 36u64
+priv const VT_BLOB_PTR: u64 = 3u64
+priv const VT_BLOB_SIZE: u64 = 4u64
+
+// GUID slots in HostD3d12.guids.
+priv const G_DEVICE: u64 = 0u64
+priv const G_QUEUE: u64 = 1u64
+priv const G_ALLOC: u64 = 2u64
+priv const G_LIST: u64 = 3u64
+priv const G_FENCE: u64 = 4u64
+priv const G_HEAP: u64 = 5u64
+priv const G_RESOURCE: u64 = 6u64
+priv const G_ROOT: u64 = 7u64
+priv const G_PSO: u64 = 8u64
+priv const G_FACTORY2: u64 = 9u64
+priv const G_SWAPCHAIN3: u64 = 10u64
+priv const G_COUNT: u64 = 11u64
+
+@repr(C) @derive(Copy)
+pub struct D12Rect {
+    pub left: i32 = 0i32,
+    pub top: i32 = 0i32,
+    pub right: i32 = 0i32,
+    pub bottom: i32 = 0i32,
+}
+
+pub shareable extern service D12 {
+    fn create_device(adapter: u64, min_feature: u32, riid: u64, mut out: u64) -> i32 = "D3D12CreateDevice";
+    fn serialize_root_signature(desc: u64, version: u32, mut blob: u64, mut err: u64) -> i32 = "D3D12SerializeRootSignature";
+    fn create_dxgi_factory1(riid: u64, mut out: u64) -> i32 = "CreateDXGIFactory1";
+    fn d3d_compile(data: u64, data_size: u64, filename: u64, defines: u64, include: u64, entry: u64, target: u64, sflags: u32, eflags: u32, mut shader: u64, mut err: u64) -> i32 = "D3DCompile";
+    fn create_event_w(attrs: u64, manual_reset: i32, initial_state: i32, name: u64) -> u64 = "CreateEventW";
+    fn wait_for_single_object(h: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    fn close_handle(h: u64) -> i32 = "CloseHandle";
+    @indirect fn release(fp: u64, this: u64) -> u32;
+    @indirect fn query_interface(fp: u64, this: u64, riid: u64, mut out: u64) -> i32;
+    @indirect fn dev_create_command_queue(fp: u64, this: u64, desc: u64, riid: u64, mut out: u64) -> i32;
+    @indirect fn dev_create_allocator(fp: u64, this: u64, kind: u32, riid: u64, mut out: u64) -> i32;
+    @indirect fn dev_create_command_list(fp: u64, this: u64, node_mask: u32, kind: u32, alloc: u64, pso: u64, riid: u64, mut out: u64) -> i32;
+    @indirect fn dev_create_fence(fp: u64, this: u64, initial: u64, flags: u32, riid: u64, mut out: u64) -> i32;
+    @indirect fn dev_create_descriptor_heap(fp: u64, this: u64, desc: u64, riid: u64, mut out: u64) -> i32;
+    @indirect fn dev_heap_inc(fp: u64, this: u64, kind: u32) -> u32;
+    @indirect fn dev_create_rtv(fp: u64, this: u64, res: u64, desc: u64, handle: u64);
+    @indirect fn dev_create_srv(fp: u64, this: u64, res: u64, desc: u64, handle: u64);
+    @indirect fn dev_create_root_sig(fp: u64, this: u64, node_mask: u32, blob_ptr: u64, blob_len: u64, riid: u64, mut out: u64) -> i32;
+    @indirect fn dev_create_pso(fp: u64, this: u64, desc: u64, riid: u64, mut out: u64) -> i32;
+    @indirect fn dev_create_committed_resource(fp: u64, this: u64, heap_props: u64, heap_flags: u32, desc: u64, state: u32, clear: u64, riid: u64, mut out: u64) -> i32;
+    @indirect fn queue_execute(fp: u64, this: u64, count: u32, lists: u64);
+    @indirect fn queue_signal(fp: u64, this: u64, fence: u64, value: u64) -> i32;
+    @indirect fn alloc_reset(fp: u64, this: u64) -> i32;
+    @indirect fn list_close(fp: u64, this: u64) -> i32;
+    @indirect fn list_reset(fp: u64, this: u64, alloc: u64, pso: u64) -> i32;
+    @indirect fn list_draw(fp: u64, this: u64, vcount: u32, icount: u32, start_v: u32, start_i: u32);
+    @indirect fn list_copy_tex(fp: u64, this: u64, dst: u64, dx: u32, dy: u32, dz: u32, src: u64, box: u64);
+    @indirect fn list_topology(fp: u64, this: u64, topology: u32);
+    @indirect fn list_viewports(fp: u64, this: u64, count: u32, vp: u64);
+    @indirect fn list_scissors(fp: u64, this: u64, count: u32, rect: u64);
+    @indirect fn list_set_pso(fp: u64, this: u64, pso: u64);
+    @indirect fn list_barrier(fp: u64, this: u64, count: u32, barriers: u64);
+    @indirect fn list_set_heaps(fp: u64, this: u64, count: u32, heaps: u64);
+    @indirect fn list_set_root_sig(fp: u64, this: u64, sig: u64);
+    @indirect fn list_constants(fp: u64, this: u64, root: u32, count: u32, data: u64, offset: u32);
+    @indirect fn list_srv_root(fp: u64, this: u64, root: u32, gpu_addr: u64);
+    @indirect fn list_vb(fp: u64, this: u64, start: u32, count: u32, views: u64);
+    @indirect fn list_om(fp: u64, this: u64, count: u32, rts: u64, single: i32, dsv: u64);
+    @indirect fn list_clear(fp: u64, this: u64, rtv: u64, color: u64, count: u32, rects: u64);
+    @indirect fn heap_cpu_start(fp: u64, this: u64, mut out: u64);
+    @indirect fn res_map(fp: u64, this: u64, sub: u32, read_range: u64, mut out: u64) -> i32;
+    @indirect fn res_unmap(fp: u64, this: u64, sub: u32, written_range: u64);
+    @indirect fn res_gpu_va(fp: u64, this: u64) -> u64;
+    @indirect fn fence_set_event(fp: u64, this: u64, value: u64, ev: u64) -> i32;
+    @indirect fn factory_create_swapchain(fp: u64, this: u64, queue: u64, hwnd: u64, desc: u64, fullscreen: u64, restrict_to: u64, mut out: u64) -> i32;
+    @indirect fn swap_present(fp: u64, this: u64, interval: u32, flags: u32) -> i32;
+    @indirect fn swap_get_buffer(fp: u64, this: u64, index: u32, riid: u64, mut out: u64) -> i32;
+    @indirect fn swap_current(fp: u64, this: u64) -> u32;
+    @indirect fn blob_ptr(fp: u64, this: u64) -> u64;
+    @indirect fn blob_size(fp: u64, this: u64) -> u64;
+}
+
+pub struct HostD3d12 {
+    pub ready: bool = false,
+    pub capture: bool = false,
+    pub dev: u64 = 0u64,
+    pub queue: u64 = 0u64,
+    pub swap: u64 = 0u64,
+    pub rtv_heap: u64 = 0u64,
+    pub rtv_inc: u32 = 0u32,
+    pub rt: [u64; 2] = [0; 2],
+    pub root_sig: u64 = 0u64,
+    pub pso: u64 = 0u64,
+    pub alloc: u64 = 0u64,
+    pub cmd: u64 = 0u64,
+    pub fence: u64 = 0u64,
+    pub fence_val: u64 = 0u64,
+    pub fence_ev: u64 = 0u64,
+    pub vb: u64 = 0u64,
+    pub vb_map: u64 = 0u64,
+    pub vb_cap: u32 = 0u32,
+    pub atlas: u64 = 0u64,
+    pub srv_heap: u64 = 0u64,
+    pub cap_w: u32 = 0u32,
+    pub cap_h: u32 = 0u32,
+    pub cap_tex: u64 = 0u64,
+    pub cap_readback: u64 = 0u64,
+    pub cap_map: u64 = 0u64,
+    pub cap_pitch: u32 = 0u32,
+    pub cap_state_copy: bool = false,
+    pub atlas_uploaded: bool = false,
+    pub guids: u64 = 0u64,
+    pub note: str = "",
+}
+
+pub fn HostD3d12.new() -> HostD3d12 {
+    HostD3d12 {}
+}
+
+priv fn d12_fn(obj: u64, idx: u64) -> u64 needs { std.Unsafe } {
+    raw_u64(raw_u64(obj) + idx * 8u64)
+}
+
+priv fn d12_put<T: std.Copy>(addr: u64, idx: u64, move v: T) needs { std.Unsafe } {
+    std.ffi.MutPtr<T>.from_raw(addr).write_at(idx, move v)
+}
+
+priv fn d12_struct<T: std.Copy>(move v: T) -> u64 needs { Crt, std.Unsafe } {
+    let a: u64 = raw_alloc(std.mem.size_of<T>())
+    if a != 0u64 {
+        d12_put<T>(a, 0u64, move v)
+    }
+    a
+}
+
+priv fn d12_ok(hr: i32, s: HostD3d12, what: str) -> bool {
+    if hr >= 0i32 { return true }
+    let _ = s
+    let _ = what
+    false
+}
+
+priv fn d12_guid(s: HostD3d12, slot: u64) -> u64 {
+    s.guids + slot * 16u64
+}
+
+priv fn d12_signal_wait(mut s: HostD3d12) -> bool needs { D12, std.Unsafe } {
+    s.fence_val += 1u64
+    if s.fence == 0u64 || s.fence_ev == 0u64 || s.queue == 0u64 { return false }
+    let hr: i32 = D12.queue_signal(d12_fn(s.queue, VT_QUEUE_SIGNAL), s.queue, s.fence, s.fence_val)
+    if hr < 0i32 { return false }
+    let hr2: i32 = D12.fence_set_event(d12_fn(s.fence, VT_FENCE_EVENT), s.fence, s.fence_val, s.fence_ev)
+    if hr2 >= 0i32 { let _ = D12.wait_for_single_object(s.fence_ev, 0xFFFFFFFFu32) }
+    true
+}
+
+priv fn d12_wait(mut s: HostD3d12) needs { D12, std.Unsafe } {
+    if s.fence_val == 0u64 || s.fence == 0u64 || s.fence_ev == 0u64 { return }
+    let hr: i32 = D12.fence_set_event(d12_fn(s.fence, VT_FENCE_EVENT), s.fence, s.fence_val, s.fence_ev)
+    if hr >= 0i32 { let _ = D12.wait_for_single_object(s.fence_ev, 0xFFFFFFFFu32) }
+}
+
+priv fn d12_make_buffer(mut s: HostD3d12, size: u64, heap_type: u32, flags: u32, state: u32, mut out: u64) -> bool
+    needs { D12, Crt, std.Unsafe } {
+    let hp: D3D12_HEAP_PROPERTIES = D3D12_HEAP_PROPERTIES { Type: heap_type }
+    let width: u64 = if size < 4u64 { 4u64 } else { size }
+    let rd: D3D12_RESOURCE_DESC = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+        Width: width,
+        Height: 1u32,
+        DepthOrArraySize: 1u16,
+        MipLevels: 1u16,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1u32 },
+        Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        Flags: flags,
+    }
+    let hpp: u64 = d12_struct(hp)
+    let rdp: u64 = d12_struct(rd)
+    let hr: i32 = D12.dev_create_committed_resource(d12_fn(s.dev, VT_DEV_CREATE_RES), s.dev, hpp, D3D12_HEAP_FLAG_NONE, rdp, state, 0u64, d12_guid(s, G_RESOURCE), mut out)
+    raw_free(hpp)
+    raw_free(rdp)
+    hr >= 0i32
+}
+
+priv fn d12_make_texture(mut s: HostD3d12, width: u32, height: u32, fmt: u32, flags: u32, state: u32, mut out: u64) -> bool
+    needs { D12, Crt, std.Unsafe } {
+    let hp: D3D12_HEAP_PROPERTIES = D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_DEFAULT }
+    let rd: D3D12_RESOURCE_DESC = D3D12_RESOURCE_DESC {
+        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+        Width: width.to_u64(),
+        Height: height,
+        DepthOrArraySize: 1u16,
+        MipLevels: 1u16,
+        Format: fmt,
+        SampleDesc: DXGI_SAMPLE_DESC { Count: 1u32 },
+        Layout: D3D12_TEXTURE_LAYOUT_UNKNOWN,
+        Flags: flags,
+    }
+    let hpp: u64 = d12_struct(hp)
+    let rdp: u64 = d12_struct(rd)
+    let hr: i32 = D12.dev_create_committed_resource(d12_fn(s.dev, VT_DEV_CREATE_RES), s.dev, hpp, D3D12_HEAP_FLAG_NONE, rdp, state, 0u64, d12_guid(s, G_RESOURCE), mut out)
+    raw_free(hpp)
+    raw_free(rdp)
+    hr >= 0i32
+}
+
+priv fn d12_barrier(mut s: HostD3d12, res: u64, before: u32, after: u32) needs { D12, Crt, std.Unsafe } {
+    if s.cmd == 0u64 || res == 0u64 { return }
+    let b: D3D12_RESOURCE_BARRIER = D3D12_RESOURCE_BARRIER {
+        Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+        u: D3D12_RESOURCE_BARRIER__union_3 {
+            Transition: D3D12_RESOURCE_TRANSITION_BARRIER {
+                pResource: res,
+                Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                StateBefore: before,
+                StateAfter: after,
+            },
+        },
+    }
+    let bp: u64 = d12_struct(b)
+    D12.list_barrier(d12_fn(s.cmd, VT_LIST_BARRIER), s.cmd, 1u32, bp)
+    raw_free(bp)
+}
+
+priv fn d12_heap_start(s: HostD3d12, heap: u64) -> u64 needs { D12, std.Unsafe } {
+    let h: u64 = 0u64
+    D12.heap_cpu_start(d12_fn(heap, VT_HEAP_CPU_START), heap, mut h)
+    h
+}
+
+priv fn d12_release(obj: u64) needs { D12, std.Unsafe } {
+    if obj != 0u64 {
+        let _ = D12.release(d12_fn(obj, VT_RELEASE), obj)
+    }
+}
+
+priv fn d12_cstr(text: str) -> u64 needs { Crt, std.Unsafe } {
+    raw_cstr(std.bytes.of_str(text))
+}
+
+priv fn d12_root_sig(mut s: HostD3d12) -> bool needs { D12, Crt, std.Unsafe } {
+    let range: D3D12_DESCRIPTOR_RANGE = D3D12_DESCRIPTOR_RANGE {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+        NumDescriptors: 1u32,
+        BaseShaderRegister: 0u32,
+        RegisterSpace: 0u32,
+        OffsetInDescriptorsFromTableStart: 0u32,
+    }
+    let p0: D3D12_ROOT_PARAMETER = D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+        u: D3D12_ROOT_PARAMETER__union_2 {
+            Constants: D3D12_ROOT_CONSTANTS {
+                ShaderRegister: 0u32,
+                RegisterSpace: 0u32,
+                Num32BitValues: 2u32,
+            },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_VERTEX,
+    }
+    let p1: D3D12_ROOT_PARAMETER = D3D12_ROOT_PARAMETER {
+        ParameterType: D3D12_ROOT_PARAMETER_TYPE_SRV,
+        u: D3D12_ROOT_PARAMETER__union_2 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0u32, RegisterSpace: 0u32 },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+    }
+    let samp: D3D12_STATIC_SAMPLER_DESC = D3D12_STATIC_SAMPLER_DESC {
+        Filter: D3D12_FILTER_MIN_MAG_MIP_POINT,
+        AddressU: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        AddressV: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        AddressW: D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        ComparisonFunc: D3D12_COMPARISON_FUNC_NEVER,
+        BorderColor: D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK,
+        MaxLOD: D3D12_FLOAT32_MAX,
+        ShaderRegister: 0u32,
+        RegisterSpace: 0u32,
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_PIXEL,
+    }
+    let params_addr: u64 = raw_alloc(std.mem.size_of<D3D12_ROOT_PARAMETER>() * 2u64)
+    d12_put<D3D12_ROOT_PARAMETER>(params_addr, 0u64, p0)
+    d12_put<D3D12_ROOT_PARAMETER>(params_addr, 1u64, p1)
+    let samp_addr: u64 = d12_struct(samp)
+    let rs: D3D12_ROOT_SIGNATURE_DESC = D3D12_ROOT_SIGNATURE_DESC {
+        NumParameters: 2u32,
+        pParameters: params_addr,
+        NumStaticSamplers: 1u32,
+        pStaticSamplers: samp_addr,
+        Flags: D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT,
+    }
+    let rs_addr: u64 = d12_struct(rs)
+    let blob: u64 = 0u64
+    let err: u64 = 0u64
+    let hr: i32 = D12.serialize_root_signature(rs_addr, D3D_ROOT_SIGNATURE_VERSION_1, mut blob, mut err)
+    raw_free(params_addr)
+    raw_free(samp_addr)
+    raw_free(rs_addr)
+    if err != 0u64 { d12_release(err) }
+    if hr < 0i32 || blob == 0u64 { return false }
+    let code_ptr: u64 = D12.blob_ptr(d12_fn(blob, VT_BLOB_PTR), blob)
+    let code_len: u64 = D12.blob_size(d12_fn(blob, VT_BLOB_SIZE), blob)
+    let out: u64 = 0u64
+    let hr2: i32 = D12.dev_create_root_sig(d12_fn(s.dev, VT_DEV_CREATE_ROOT), s.dev, 0u32, code_ptr, code_len, d12_guid(s, G_ROOT), mut out)
+    d12_release(blob)
+    if hr2 < 0i32 { return false }
+    if s.root_sig != 0u64 { d12_release(s.root_sig) }
+    s.root_sig = out
+    let _ = range
+    true
+}
+
+priv fn d12_pso(mut s: HostD3d12, fmt: u32) -> bool needs { D12, Crt, std.Unsafe } {
+    let hlsl: u64 = d12_cstr(D12_HLSL)
+    if hlsl == 0u64 { return false }
+    let hslen: u64 = D12_HLSL.len()
+    let fname: u64 = d12_cstr("cr.hlsl")
+    let entry_vs: u64 = d12_cstr("VSMain")
+    let entry_ps: u64 = d12_cstr("PSMain")
+    let target_vs: u64 = d12_cstr("vs_5_0")
+    let target_ps: u64 = d12_cstr("ps_5_0")
+    let vs: u64 = 0u64
+    let ps: u64 = 0u64
+    let err_vs: u64 = 0u64
+    let err_ps: u64 = 0u64
+    let hr_vs: i32 = D12.d3d_compile(hlsl, hslen, fname, 0u64, 0u64, entry_vs, target_vs, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u32, mut vs, mut err_vs)
+    let hr_ps: i32 = D12.d3d_compile(hlsl, hslen, fname, 0u64, 0u64, entry_ps, target_ps, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u32, mut ps, mut err_ps)
+    raw_free(hlsl)
+    raw_free(fname)
+    raw_free(entry_vs)
+    raw_free(entry_ps)
+    raw_free(target_vs)
+    raw_free(target_ps)
+    if err_vs != 0u64 { d12_release(err_vs) }
+    if err_ps != 0u64 { d12_release(err_ps) }
+    if hr_vs < 0i32 || hr_ps < 0i32 || vs == 0u64 || ps == 0u64 {
+        d12_release(vs)
+        d12_release(ps)
+        return false
+    }
+
+    let pos: std.ffi.CStr = c"POSITION"
+    let tex: std.ffi.CStr = c"TEXCOORD"
+    let col: std.ffi.CStr = c"COLOR"
+    let il0: D3D12_INPUT_ELEMENT_DESC = D3D12_INPUT_ELEMENT_DESC {
+        SemanticName: pos.as_ptr(),
+        Format: DXGI_FORMAT_R32G32_FLOAT,
+        InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+        InstanceDataStepRate: 0u32,
+    }
+    let il1: D3D12_INPUT_ELEMENT_DESC = D3D12_INPUT_ELEMENT_DESC {
+        SemanticName: tex.as_ptr(),
+        Format: DXGI_FORMAT_R32G32_FLOAT,
+        AlignedByteOffset: 8u32,
+        InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+    }
+    let il2: D3D12_INPUT_ELEMENT_DESC = D3D12_INPUT_ELEMENT_DESC {
+        SemanticName: col.as_ptr(),
+        Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+        AlignedByteOffset: 16u32,
+        InputSlotClass: D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+    }
+    let il_addr: u64 = raw_alloc(std.mem.size_of<D3D12_INPUT_ELEMENT_DESC>() * 3u64)
+    d12_put<D3D12_INPUT_ELEMENT_DESC>(il_addr, 0u64, il0)
+    d12_put<D3D12_INPUT_ELEMENT_DESC>(il_addr, 1u64, il1)
+    d12_put<D3D12_INPUT_ELEMENT_DESC>(il_addr, 2u64, il2)
+
+    let pd: D3D12_GRAPHICS_PIPELINE_STATE_DESC = D3D12_GRAPHICS_PIPELINE_STATE_DESC {}
+    pd.pRootSignature = s.root_sig
+    pd.VS = D3D12_SHADER_BYTECODE {
+        pShaderBytecode: D12.blob_ptr(d12_fn(vs, VT_BLOB_PTR), vs),
+        BytecodeLength: D12.blob_size(d12_fn(vs, VT_BLOB_SIZE), vs),
+    }
+    pd.PS = D3D12_SHADER_BYTECODE {
+        pShaderBytecode: D12.blob_ptr(d12_fn(ps, VT_BLOB_PTR), ps),
+        BytecodeLength: D12.blob_size(d12_fn(ps, VT_BLOB_SIZE), ps),
+    }
+    pd.BlendState.RenderTarget[0].BlendEnable = 1i32
+    pd.BlendState.RenderTarget[0].SrcBlend = D3D12_BLEND_ONE
+    pd.BlendState.RenderTarget[0].DestBlend = D3D12_BLEND_INV_SRC_ALPHA
+    pd.BlendState.RenderTarget[0].BlendOp = D3D12_BLEND_OP_ADD
+    pd.BlendState.RenderTarget[0].SrcBlendAlpha = D3D12_BLEND_ONE
+    pd.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA
+    pd.BlendState.RenderTarget[0].BlendOpAlpha = D3D12_BLEND_OP_ADD
+    pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL.to_u8()
+    pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID
+    pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE
+    pd.RasterizerState.DepthClipEnable = 1i32
+    pd.SampleMask = 0xFFFFFFFFu32
+    pd.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE
+    pd.NumRenderTargets = 1u32
+    pd.RTVFormats[0] = fmt
+    pd.SampleDesc.Count = 1u32
+    pd.InputLayout = D3D12_INPUT_LAYOUT_DESC { pInputElementDescs: il_addr, NumElements: 3u32 }
+    let pd_addr: u64 = d12_struct(pd)
+    let out: u64 = 0u64
+    let hr3: i32 = D12.dev_create_pso(d12_fn(s.dev, VT_DEV_CREATE_PSO), s.dev, pd_addr, d12_guid(s, G_PSO), mut out)
+    d12_release(vs)
+    d12_release(ps)
+    raw_free(il_addr)
+    raw_free(pd_addr)
+    if hr3 < 0i32 { return false }
+    if s.pso != 0u64 { d12_release(s.pso) }
+    s.pso = out
+    true
+}
+
+pub fn HostD3d12.init(mut s: HostD3d12, win: u64, want_w: u32, want_h: u32) -> bool
+    needs { D12, Sdl, Crt, std.Unsafe } {
+    s.capture = win == 0u64
+    s.guids = raw_alloc(G_COUNT * 16u64)
+    if s.guids == 0u64 { return false }
+    d12_put<D12Guid>(s.guids, G_DEVICE, IID_ID3D12Device)
+    d12_put<D12Guid>(s.guids, G_QUEUE, IID_ID3D12CommandQueue)
+    d12_put<D12Guid>(s.guids, G_ALLOC, IID_ID3D12CommandAllocator)
+    d12_put<D12Guid>(s.guids, G_LIST, IID_ID3D12GraphicsCommandList)
+    d12_put<D12Guid>(s.guids, G_FENCE, IID_ID3D12Fence)
+    d12_put<D12Guid>(s.guids, G_HEAP, IID_ID3D12DescriptorHeap)
+    d12_put<D12Guid>(s.guids, G_RESOURCE, IID_ID3D12Resource)
+    d12_put<D12Guid>(s.guids, G_ROOT, IID_ID3D12RootSignature)
+    d12_put<D12Guid>(s.guids, G_PSO, IID_ID3D12PipelineState)
+    d12_put<D12Guid>(s.guids, G_FACTORY2, IID_IDXGIFactory2)
+    d12_put<D12Guid>(s.guids, G_SWAPCHAIN3, IID_IDXGISwapChain3)
+    s.fence_ev = D12.create_event_w(0u64, 0i32, 0i32, 0u64)
+    if s.fence_ev == 0u64 { s.note = "CreateEventW failed"; return false }
+    let out_dev: u64 = 0u64
+    let hr: i32 = D12.create_device(0u64, D3D_FEATURE_LEVEL_11_0, d12_guid(s, G_DEVICE), mut out_dev)
+    s.dev = out_dev
+    if hr < 0i32 || s.dev == 0u64 { s.note = "D3D12CreateDevice failed"; return false }
+    let qd: D3D12_COMMAND_QUEUE_DESC = D3D12_COMMAND_QUEUE_DESC { Type: D3D12_COMMAND_LIST_TYPE_DIRECT }
+    let qdp: u64 = d12_struct(qd)
+    let out_queue: u64 = 0u64
+    let hrq: i32 = D12.dev_create_command_queue(d12_fn(s.dev, VT_DEV_CREATE_QUEUE), s.dev, qdp, d12_guid(s, G_QUEUE), mut out_queue)
+    raw_free(qdp)
+    s.queue = out_queue
+    if hrq < 0i32 { s.note = "CreateCommandQueue failed"; return false }
+    let out_alloc: u64 = 0u64
+    let hra: i32 = D12.dev_create_allocator(d12_fn(s.dev, VT_DEV_CREATE_ALLOC), s.dev, D3D12_COMMAND_LIST_TYPE_DIRECT, d12_guid(s, G_ALLOC), mut out_alloc)
+    s.alloc = out_alloc
+    if hra < 0i32 { s.note = "CreateCommandAllocator failed"; return false }
+    let out_cmd: u64 = 0u64
+    let hrl: i32 = D12.dev_create_command_list(d12_fn(s.dev, VT_DEV_CREATE_LIST), s.dev, 0u32, D3D12_COMMAND_LIST_TYPE_DIRECT, s.alloc, 0u64, d12_guid(s, G_LIST), mut out_cmd)
+    s.cmd = out_cmd
+    if hrl < 0i32 { s.note = "CreateCommandList failed"; return false }
+    let _ = D12.list_close(d12_fn(s.cmd, VT_LIST_CLOSE), s.cmd)
+    let out_fence: u64 = 0u64
+    let hrf: i32 = D12.dev_create_fence(d12_fn(s.dev, VT_DEV_CREATE_FENCE), s.dev, 0u64, D3D12_FENCE_FLAG_NONE, d12_guid(s, G_FENCE), mut out_fence)
+    s.fence = out_fence
+    if hrf < 0i32 { s.note = "CreateFence failed"; return false }
+
+    let rtv_hd: D3D12_DESCRIPTOR_HEAP_DESC = D3D12_DESCRIPTOR_HEAP_DESC {
+        Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV,
+        NumDescriptors: (D12_NUM_RT + 1u64).to_u32(),
+    }
+    let rtv_hdp: u64 = d12_struct(rtv_hd)
+    let out_heap: u64 = 0u64
+    let hrh: i32 = D12.dev_create_descriptor_heap(d12_fn(s.dev, VT_DEV_CREATE_HEAP), s.dev, rtv_hdp, d12_guid(s, G_HEAP), mut out_heap)
+    raw_free(rtv_hdp)
+    s.rtv_heap = out_heap
+    if hrh < 0i32 { s.note = "CreateDescriptorHeap(RTV) failed"; return false }
+    s.rtv_inc = D12.dev_heap_inc(d12_fn(s.dev, VT_DEV_HEAP_INC), s.dev, D3D12_DESCRIPTOR_HEAP_TYPE_RTV)
+    let rtv0: u64 = d12_heap_start(s, s.rtv_heap)
+
+    let fmt: u32 = if s.capture { DXGI_FORMAT_R8G8B8A8_UNORM } else { DXGI_FORMAT_B8G8R8A8_UNORM }
+    if !s.capture {
+        let info: u64 = raw_alloc(72u64)
+        raw_put_u8(info, 2u8)
+        raw_put_u8(info + 1u64, 0u8)
+        raw_put_u8(info + 2u64, 0u8)
+        raw_put_u32(info + 4u64, 0u32)
+        let wm_ok: i32 = Sdl.SDL_GetWindowWMInfo(win, info)
+        let hwnd: u64 = raw_u64(info + 8u64)
+        raw_free(info)
+        if wm_ok != 1i32 || hwnd == 0u64 { s.note = "SDL_GetWindowWMInfo failed"; return false }
+        let fac: u64 = 0u64
+        let hrfac: i32 = D12.create_dxgi_factory1(d12_guid(s, G_FACTORY2), mut fac)
+        if hrfac < 0i32 { s.note = "CreateDXGIFactory1 failed"; return false }
+        let sd: DXGI_SWAP_CHAIN_DESC1 = DXGI_SWAP_CHAIN_DESC1 {
+            Width: if want_w > 0u32 { want_w } else { 800u32 },
+            Height: if want_h > 0u32 { want_h } else { 600u32 },
+            Format: fmt,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1u32 },
+            BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+            BufferCount: D12_NUM_RT.to_u32(),
+            SwapEffect: DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        }
+        let sdp: u64 = d12_struct(sd)
+        let sc1: u64 = 0u64
+        let hrsc: i32 = D12.factory_create_swapchain(d12_fn(fac, VT_FACTORY_SWAPCHAIN), fac, s.queue, hwnd, sdp, 0u64, 0u64, mut sc1)
+        raw_free(sdp)
+        d12_release(fac)
+        if hrsc < 0i32 || sc1 == 0u64 { s.note = "CreateSwapChainForHwnd failed"; return false }
+        let out_swap: u64 = 0u64
+        let hrqi: i32 = D12.query_interface(d12_fn(sc1, VT_QI), sc1, d12_guid(s, G_SWAPCHAIN3), mut out_swap)
+        d12_release(sc1)
+        s.swap = out_swap
+        if hrqi < 0i32 || s.swap == 0u64 { s.note = "IDXGISwapChain3 failed"; return false }
+        let i: u64 = 0u64
+        while i < D12_NUM_RT {
+            let res: u64 = 0u64
+            let hrg: i32 = D12.swap_get_buffer(d12_fn(s.swap, VT_SWAP_GETBUFFER), s.swap, i.to_u32(), d12_guid(s, G_RESOURCE), mut res)
+            if hrg < 0i32 { return false }
+            s.rt[i] = res
+            D12.dev_create_rtv(d12_fn(s.dev, VT_DEV_CREATE_RTV), s.dev, res, 0u64, rtv0 + i * s.rtv_inc.to_u64())
+            i += 1u64
+        }
+    } else {
+        s.cap_w = if want_w > 0u32 { want_w } else { 1u32 }
+        s.cap_h = if want_h > 0u32 { want_h } else { 1u32 }
+        s.cap_map = raw_alloc(s.cap_w.to_u64() * s.cap_h.to_u64() * 4u64)
+        if s.cap_map == 0u64 { return false }
+        s.cap_pitch = ((s.cap_w * 4u32) + 255u32) & 0xFFFFFF00u32
+        let cap_tex: u64 = 0u64
+        if !d12_make_texture(mut s, s.cap_w, s.cap_h, fmt, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, mut cap_tex) { s.note = "capture texture failed"; return false }
+        s.cap_tex = cap_tex
+        D12.dev_create_rtv(d12_fn(s.dev, VT_DEV_CREATE_RTV), s.dev, s.cap_tex, 0u64, rtv0 + D12_NUM_RT * s.rtv_inc.to_u64())
+        let cap_readback: u64 = 0u64
+        if !d12_make_buffer(mut s, s.cap_pitch.to_u64() * s.cap_h.to_u64(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, mut cap_readback) { s.note = "capture readback failed"; return false }
+        s.cap_readback = cap_readback
+    }
+
+    let atlas_tex: u64 = 0u64
+    if !d12_make_texture(mut s, D12_ATLAS_DIM, D12_ATLAS_DIM, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, mut atlas_tex) { s.note = "atlas texture failed"; return false }
+    s.atlas = atlas_tex
+    let srv_hd: D3D12_DESCRIPTOR_HEAP_DESC = D3D12_DESCRIPTOR_HEAP_DESC {
+        Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+        NumDescriptors: 1u32,
+        Flags: D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+    }
+    let srv_hdp: u64 = d12_struct(srv_hd)
+    let out_srv_heap: u64 = 0u64
+    let hrs: i32 = D12.dev_create_descriptor_heap(d12_fn(s.dev, VT_DEV_CREATE_HEAP), s.dev, srv_hdp, d12_guid(s, G_HEAP), mut out_srv_heap)
+    raw_free(srv_hdp)
+    s.srv_heap = out_srv_heap
+    if hrs < 0i32 { s.note = "CreateDescriptorHeap(SRV) failed"; return false }
+    let srvd: D3D12_SHADER_RESOURCE_VIEW_DESC = D3D12_SHADER_RESOURCE_VIEW_DESC {
+        Format: DXGI_FORMAT_R8_UNORM,
+        ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+        Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        u: D3D12_SHADER_RESOURCE_VIEW_DESC__union_1 {
+            Texture2D: D3D12_TEX2D_SRV { MipLevels: 1u32 },
+        },
+    }
+    let srvd_p: u64 = d12_struct(srvd)
+    let srv_cpu: u64 = d12_heap_start(s, s.srv_heap)
+    D12.dev_create_srv(d12_fn(s.dev, VT_DEV_CREATE_SRV), s.dev, s.atlas, srvd_p, srv_cpu)
+    raw_free(srvd_p)
+
+    if !d12_root_sig(mut s) { s.note = "root signature failed"; return false }
+    if !d12_pso(mut s, fmt) { s.note = "pipeline failed"; return false }
+    s.vb_cap = 65536u32
+    let vb: u64 = 0u64
+    if !d12_make_buffer(mut s, s.vb_cap.to_u64() * 20u64, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, mut vb) { s.note = "vertex buffer failed"; return false }
+    s.vb = vb
+    let rng: D3D12_RANGE = D3D12_RANGE {}
+    let rngp: u64 = d12_struct(rng)
+    let vb_map: u64 = 0u64
+    let hrm: i32 = D12.res_map(d12_fn(s.vb, VT_RES_MAP), s.vb, 0u32, rngp, mut vb_map)
+    raw_free(rngp)
+    s.vb_map = vb_map
+    if hrm < 0i32 || s.vb_map == 0u64 { s.note = "Map(vb) failed"; return false }
+    s.ready = true
+    true
+}
+
+pub fn HostD3d12.upload_atlas(mut s: HostD3d12, r8_addr: u64, w: u32, h: u32) -> bool
+    needs { D12, Crt, std.Unsafe } {
+    if !s.ready || s.dev == 0u64 || s.atlas == 0u64 || r8_addr == 0u64 || w != D12_ATLAS_DIM || h != D12_ATLAS_DIM { return false }
+    d12_wait(mut s)
+    let bytes: u64 = w.to_u64() * h.to_u64()
+    let staging: u64 = 0u64
+    if !d12_make_buffer(mut s, bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, mut staging) { return false }
+    let end_zero: D3D12_RANGE = D3D12_RANGE {}
+    let r0: u64 = d12_struct(end_zero)
+    let map: u64 = 0u64
+    let hrm: i32 = D12.res_map(d12_fn(staging, VT_RES_MAP), staging, 0u32, r0, mut map)
+    raw_free(r0)
+    if hrm < 0i32 || map == 0u64 { d12_release(staging); return false }
+    raw_copy(map, r8_addr, bytes)
+    D12.res_unmap(d12_fn(staging, VT_RES_UNMAP), staging, 0u32, 0u64)
+    let _ = D12.alloc_reset(d12_fn(s.alloc, VT_ALLOC_RESET), s.alloc)
+    let _ = D12.list_reset(d12_fn(s.cmd, VT_LIST_RESET), s.cmd, s.alloc, 0u64)
+    if s.atlas_uploaded {
+        d12_barrier(mut s, s.atlas, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST)
+    }
+    let dst: D3D12_TEXTURE_COPY_LOCATION = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: s.atlas,
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        u: D3D12_TEXTURE_COPY_LOCATION__union_4 { SubresourceIndex: 0u32 },
+    }
+    let src: D3D12_TEXTURE_COPY_LOCATION = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: staging,
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        u: D3D12_TEXTURE_COPY_LOCATION__union_4 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0u64,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: DXGI_FORMAT_R8_UNORM,
+                    Width: D12_ATLAS_DIM,
+                    Height: D12_ATLAS_DIM,
+                    Depth: 1u32,
+                    RowPitch: D12_ATLAS_DIM,
+                },
+            },
+        },
+    }
+    let dstp: u64 = d12_struct(dst)
+    let srcp: u64 = d12_struct(src)
+    D12.list_copy_tex(d12_fn(s.cmd, VT_LIST_COPY_TEX), s.cmd, dstp, 0u32, 0u32, 0u32, srcp, 0u64)
+    raw_free(dstp)
+    raw_free(srcp)
+    d12_barrier(mut s, s.atlas, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE)
+    s.atlas_uploaded = true
+    let _ = D12.list_close(d12_fn(s.cmd, VT_LIST_CLOSE), s.cmd)
+    let lists: u64 = raw_alloc(8u64)
+    raw_put_u64(lists, s.cmd)
+    D12.queue_execute(d12_fn(s.queue, VT_QUEUE_EXECUTE), s.queue, 1u32, lists)
+    raw_free(lists)
+    let _ = d12_signal_wait(mut s)
+    d12_release(staging)
+    true
+}
+
+priv fn d12_grow_vb(mut s: HostD3d12, need: u32) -> bool needs { D12, Crt, std.Unsafe } {
+    if need <= s.vb_cap { return true }
+    d12_wait(mut s)
+    let cap: u32 = s.vb_cap
+    while cap < need { cap = cap * 2u32 }
+    D12.res_unmap(d12_fn(s.vb, VT_RES_UNMAP), s.vb, 0u32, 0u64)
+    d12_release(s.vb)
+    s.vb = 0u64
+    s.vb_map = 0u64
+    let vb: u64 = 0u64
+    if !d12_make_buffer(mut s, cap.to_u64() * 20u64, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, mut vb) { return false }
+    s.vb = vb
+    let rng: D3D12_RANGE = D3D12_RANGE {}
+    let rngp: u64 = d12_struct(rng)
+    let vb_map: u64 = 0u64
+    let hrm: i32 = D12.res_map(d12_fn(s.vb, VT_RES_MAP), s.vb, 0u32, rngp, mut vb_map)
+    raw_free(rngp)
+    s.vb_map = vb_map
+    if hrm < 0i32 || s.vb_map == 0u64 { return false }
+    s.vb_cap = cap
+    true
+}
+
+pub fn HostD3d12.present(mut s: HostD3d12, verts: u64, count: u32, w: i32, h: i32, clear_rgb: u32) -> bool
+    needs { D12, Crt, std.Unsafe } {
+    if !s.ready || s.dev == 0u64 || s.pso == 0u64 { return false }
+    if !s.capture && (w <= 0i32 || h <= 0i32) { return false }
+    let need: u32 = if count > 0u32 { count } else { 1u32 }
+    if !d12_grow_vb(mut s, need) { return false }
+    d12_wait(mut s)
+    if count > 0u32 && verts != 0u64 {
+        raw_copy(s.vb_map, verts, count.to_u64() * 20u64)
+    }
+    let _ = D12.alloc_reset(d12_fn(s.alloc, VT_ALLOC_RESET), s.alloc)
+    let _ = D12.list_reset(d12_fn(s.cmd, VT_LIST_RESET), s.cmd, s.alloc, 0u64)
+    let rtv0: u64 = d12_heap_start(s, s.rtv_heap)
+    let target: u64 = 0u64
+    let rtv: u64 = 0u64
+    let is_win: bool = !s.capture
+    let fw: u32 = if s.capture { s.cap_w } else { w.to_u32() }
+    let fh: u32 = if s.capture { s.cap_h } else { h.to_u32() }
+    if is_win {
+        let idx: u32 = D12.swap_current(d12_fn(s.swap, VT_SWAP_CURRENT), s.swap)
+        target = s.rt[idx.to_u64()]
+        rtv = rtv0 + idx.to_u64() * s.rtv_inc.to_u64()
+        d12_barrier(mut s, target, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET)
+    } else {
+        target = s.cap_tex
+        rtv = rtv0 + D12_NUM_RT * s.rtv_inc.to_u64()
+        if s.cap_state_copy {
+            d12_barrier(mut s, s.cap_tex, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET)
+            s.cap_state_copy = false
+        }
+    }
+    D12.list_set_root_sig(d12_fn(s.cmd, VT_LIST_ROOT_SIG), s.cmd, s.root_sig)
+    D12.list_set_pso(d12_fn(s.cmd, VT_LIST_SET_PSO), s.cmd, s.pso)
+    let heaps: u64 = raw_alloc(8u64)
+    raw_put_u64(heaps, s.srv_heap)
+    D12.list_set_heaps(d12_fn(s.cmd, VT_LIST_HEAPS), s.cmd, 1u32, heaps)
+    raw_free(heaps)
+    let vp: D3D12_VIEWPORT = D3D12_VIEWPORT {
+        TopLeftX: 0.0f32,
+        TopLeftY: 0.0f32,
+        Width: fw.to_f32(),
+        Height: fh.to_f32(),
+        MinDepth: 0.0f32,
+        MaxDepth: 1.0f32,
+    }
+    let vpp: u64 = d12_struct(vp)
+    D12.list_viewports(d12_fn(s.cmd, VT_LIST_VIEWPORTS), s.cmd, 1u32, vpp)
+    raw_free(vpp)
+    let sc: D12Rect = D12Rect { left: 0i32, top: 0i32, right: fw.to_i32(), bottom: fh.to_i32() }
+    let scp: u64 = d12_struct(sc)
+    D12.list_scissors(d12_fn(s.cmd, VT_LIST_SCISSORS), s.cmd, 1u32, scp)
+    raw_free(scp)
+    let rtvp: u64 = raw_alloc(8u64)
+    raw_put_u64(rtvp, rtv)
+    D12.list_om(d12_fn(s.cmd, VT_LIST_OM), s.cmd, 1u32, rtvp, 0i32, 0u64)
+    raw_free(rtvp)
+    let clear: u64 = raw_alloc(16u64)
+    raw_put_f32(clear, ((clear_rgb >> 16u32) & 0xFFu32).to_f32() / 255.0f32)
+    raw_put_f32(clear + 4u64, ((clear_rgb >> 8u32) & 0xFFu32).to_f32() / 255.0f32)
+    raw_put_f32(clear + 8u64, (clear_rgb & 0xFFu32).to_f32() / 255.0f32)
+    raw_put_f32(clear + 12u64, 1.0f32)
+    D12.list_clear(d12_fn(s.cmd, VT_LIST_CLEAR), s.cmd, rtv, clear, 0u32, 0u64)
+    raw_free(clear)
+    D12.list_topology(d12_fn(s.cmd, VT_LIST_TOPOLOGY), s.cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST)
+    let view2: u64 = raw_alloc(8u64)
+    raw_put_f32(view2, fw.to_f32())
+    raw_put_f32(view2 + 4u64, fh.to_f32())
+    D12.list_constants(d12_fn(s.cmd, VT_LIST_CONSTANTS), s.cmd, 0u32, 2u32, view2, 0u32)
+    raw_free(view2)
+    D12.list_srv_root(d12_fn(s.cmd, VT_LIST_SRV_ROOT), s.cmd, 1u32, D12.res_gpu_va(d12_fn(s.atlas, VT_RES_GPU_VA), s.atlas))
+    let vbv: D3D12_VERTEX_BUFFER_VIEW = D3D12_VERTEX_BUFFER_VIEW {
+        BufferLocation: D12.res_gpu_va(d12_fn(s.vb, VT_RES_GPU_VA), s.vb),
+        SizeInBytes: count * 20u32,
+        StrideInBytes: 20u32,
+    }
+    let vbvp: u64 = d12_struct(vbv)
+    D12.list_vb(d12_fn(s.cmd, VT_LIST_VB), s.cmd, 0u32, 1u32, vbvp)
+    raw_free(vbvp)
+    if count > 0u32 {
+        D12.list_draw(d12_fn(s.cmd, VT_LIST_DRAW), s.cmd, count, 1u32, 0u32, 0u32)
+    }
+    if is_win {
+        d12_barrier(mut s, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT)
+        let _ = D12.list_close(d12_fn(s.cmd, VT_LIST_CLOSE), s.cmd)
+        let lists: u64 = raw_alloc(8u64)
+        raw_put_u64(lists, s.cmd)
+        D12.queue_execute(d12_fn(s.queue, VT_QUEUE_EXECUTE), s.queue, 1u32, lists)
+        raw_free(lists)
+        let hr: i32 = D12.swap_present(d12_fn(s.swap, VT_SWAP_PRESENT), s.swap, 1u32, 0u32)
+        if hr < 0i32 { let _ = d12_signal_wait(mut s); return false }
+        let _ = d12_signal_wait(mut s)
+        return true
+    }
+    d12_barrier(mut s, s.cap_tex, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE)
+    s.cap_state_copy = true
+    let dst: D3D12_TEXTURE_COPY_LOCATION = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: s.cap_readback,
+        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        u: D3D12_TEXTURE_COPY_LOCATION__union_4 {
+            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                Offset: 0u64,
+                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                    Format: DXGI_FORMAT_R8G8B8A8_UNORM,
+                    Width: s.cap_w,
+                    Height: s.cap_h,
+                    Depth: 1u32,
+                    RowPitch: s.cap_pitch,
+                },
+            },
+        },
+    }
+    let src: D3D12_TEXTURE_COPY_LOCATION = D3D12_TEXTURE_COPY_LOCATION {
+        pResource: s.cap_tex,
+        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+        u: D3D12_TEXTURE_COPY_LOCATION__union_4 { SubresourceIndex: 0u32 },
+    }
+    let dstp: u64 = d12_struct(dst)
+    let srcp: u64 = d12_struct(src)
+    D12.list_copy_tex(d12_fn(s.cmd, VT_LIST_COPY_TEX), s.cmd, dstp, 0u32, 0u32, 0u32, srcp, 0u64)
+    raw_free(dstp)
+    raw_free(srcp)
+    let _ = D12.list_close(d12_fn(s.cmd, VT_LIST_CLOSE), s.cmd)
+    let lists: u64 = raw_alloc(8u64)
+    raw_put_u64(lists, s.cmd)
+    D12.queue_execute(d12_fn(s.queue, VT_QUEUE_EXECUTE), s.queue, 1u32, lists)
+    raw_free(lists)
+    let _ = d12_signal_wait(mut s)
+    let read_range: D3D12_RANGE = D3D12_RANGE { Begin: 0u64, End: s.cap_pitch.to_u64() * s.cap_h.to_u64() }
+    let rrp: u64 = d12_struct(read_range)
+    let map: u64 = 0u64
+    let hrm: i32 = D12.res_map(d12_fn(s.cap_readback, VT_RES_MAP), s.cap_readback, 0u32, rrp, mut map)
+    raw_free(rrp)
+    if hrm < 0i32 || map == 0u64 { return false }
+    let row_bytes: u64 = s.cap_w.to_u64() * 4u64
+    let y: u32 = 0u32
+    while y < s.cap_h {
+        raw_copy(s.cap_map + y.to_u64() * row_bytes, map + y.to_u64() * s.cap_pitch.to_u64(), row_bytes)
+        y += 1u32
+    }
+    let wrange: D3D12_RANGE = D3D12_RANGE {}
+    let wrp: u64 = d12_struct(wrange)
+    D12.res_unmap(d12_fn(s.cap_readback, VT_RES_UNMAP), s.cap_readback, 0u32, wrp)
+    raw_free(wrp)
+    true
+}
+
+pub fn HostD3d12.shutdown(mut s: HostD3d12) needs { D12, Crt, std.Unsafe } {
+    if s.dev == 0u64 {
+        if s.fence_ev != 0u64 { let _ = D12.close_handle(s.fence_ev); s.fence_ev = 0u64 }
+        if s.guids != 0u64 { raw_free(s.guids); s.guids = 0u64 }
+        s.ready = false
+        return
+    }
+    d12_wait(mut s)
+    if s.cap_map != 0u64 { raw_free(s.cap_map); s.cap_map = 0u64 }
+    if s.vb != 0u64 && s.vb_map != 0u64 {
+        D12.res_unmap(d12_fn(s.vb, VT_RES_UNMAP), s.vb, 0u32, 0u64)
+        s.vb_map = 0u64
+    }
+    d12_release(s.vb)
+    s.vb = 0u64
+    d12_release(s.cap_readback)
+    s.cap_readback = 0u64
+    d12_release(s.cap_tex)
+    s.cap_tex = 0u64
+    d12_release(s.atlas)
+    s.atlas = 0u64
+    d12_release(s.srv_heap)
+    s.srv_heap = 0u64
+    d12_release(s.pso)
+    s.pso = 0u64
+    d12_release(s.root_sig)
+    s.root_sig = 0u64
+    d12_release(s.cmd)
+    s.cmd = 0u64
+    d12_release(s.alloc)
+    s.alloc = 0u64
+    d12_release(s.rt[0])
+    s.rt[0] = 0u64
+    d12_release(s.rt[1])
+    s.rt[1] = 0u64
+    d12_release(s.rtv_heap)
+    s.rtv_heap = 0u64
+    d12_release(s.fence)
+    s.fence = 0u64
+    if s.fence_ev != 0u64 { let _ = D12.close_handle(s.fence_ev); s.fence_ev = 0u64 }
+    d12_release(s.swap)
+    s.swap = 0u64
+    d12_release(s.queue)
+    s.queue = 0u64
+    d12_release(s.dev)
+    s.dev = 0u64
+    if s.guids != 0u64 { raw_free(s.guids); s.guids = 0u64 }
+    s.atlas_uploaded = false
+    s.ready = false
+}

@@ -31,3 +31,24 @@ test "modifier bits map SDL modifiers to Crimson event bits" {
     assert host_mod_bits(0x0C00u16) == 8u32
     assert host_mod_bits(0xFFFFu16) == 15u32
 }
+
+test "GPU ABI struct sizes match the C headers" {
+    assert std.mem.size_of<MtlClearColor>() == 32u64
+    assert std.mem.size_of<MtlCGSize>() == 16u64
+    assert std.mem.size_of<MtlRegion>() == 48u64
+    assert std.mem.size_of<D12Guid>() == 16u64
+    assert std.mem.size_of<D3D12_HEAP_PROPERTIES>() == 20u64
+    assert std.mem.size_of<D3D12_RESOURCE_DESC>() == 56u64
+    assert std.mem.size_of<DXGI_SWAP_CHAIN_DESC1>() == 48u64
+    assert std.mem.size_of<D3D12_INPUT_ELEMENT_DESC>() == 32u64
+    assert std.mem.size_of<D3D12_RENDER_TARGET_BLEND_DESC>() == 40u64
+    assert std.mem.size_of<D3D12_GRAPHICS_PIPELINE_STATE_DESC>() == 656u64
+    assert std.mem.size_of<D3D12_RESOURCE_BARRIER>() == 32u64
+    assert std.mem.size_of<D3D12_ROOT_PARAMETER>() == 32u64
+    assert std.mem.size_of<D3D12_ROOT_SIGNATURE_DESC>() == 40u64
+    assert std.mem.size_of<D3D12_STATIC_SAMPLER_DESC>() == 52u64
+    assert std.mem.size_of<D3D12_SHADER_RESOURCE_VIEW_DESC>() == 40u64
+    assert std.mem.size_of<D3D12_TEXTURE_COPY_LOCATION>() == 48u64
+    assert std.mem.size_of<D3D12_VIEWPORT>() == 24u64
+    assert std.mem.size_of<D3D12_VERTEX_BUFFER_VIEW>() == 16u64
+}

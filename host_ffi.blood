@@ -158,6 +158,11 @@ pub shareable extern service Sdl {
     fn SDL_Vulkan_CreateSurface(win: u64, instance: u64, mut surface: u64) -> i32 = "SDL_Vulkan_CreateSurface";
     fn SDL_Vulkan_GetDrawableSize(win: u64, mut w: i32, mut h: i32) = "SDL_Vulkan_GetDrawableSize";
     fn SDL_GetWindowSize(win: u64, mut w: i32, mut h: i32) = "SDL_GetWindowSize";
+    fn SDL_GetWindowWMInfo(win: u64, info: u64) -> i32 = "SDL_GetWindowWMInfo";
+    fn SDL_Metal_CreateView(win: u64) -> u64 = "SDL_Metal_CreateView";
+    fn SDL_Metal_DestroyView(view: u64) = "SDL_Metal_DestroyView";
+    fn SDL_Metal_GetLayer(view: u64) -> u64 = "SDL_Metal_GetLayer";
+    fn SDL_Metal_GetDrawableSize(win: u64, mut w: i32, mut h: i32) = "SDL_Metal_GetDrawableSize";
 }
 
 pub const SDL_INIT_VIDEO: u32 = 0x20u32
@@ -183,6 +188,16 @@ pub const SDL_WINDOWEVENT_SIZE_CHANGED: u32 = 6u32
 pub const SDL_WINDOWEVENT_FOCUS_GAINED: u32 = 12u32
 pub const SDL_WINDOWEVENT_FOCUS_LOST: u32 = 13u32
 pub const SDL_WINDOWEVENT_CLOSE: u32 = 14u32
+
+// ---------------------------------------------------------------------------
+// Windows kernel32 (ConPTY worker thread)
+// ---------------------------------------------------------------------------
+
+pub shareable extern service WinPty {
+    fn peek_named_pipe(h: u64, buffer: u64, buf_size: u32, bytes_read: u64, total_avail: u64, overlapped: u64) -> i32 = "PeekNamedPipe";
+    fn read_file(h: u64, buffer: u64, n: u32, read_out: u64, overlapped: u64) -> i32 = "ReadFile";
+    fn sleep(ms: u32) = "Sleep";
+}
 
 // ---------------------------------------------------------------------------
 // FreeType

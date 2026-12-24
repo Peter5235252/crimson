@@ -30,6 +30,21 @@ priv fn cr_stop_requested(stop: view std.sync.Shared<std.sync.Atomic<u32>>) -> b
 /// Reads the PTY until EOF or shutdown. An empty chunk is the EOF sentinel for the UI thread.
 priv fn cr_pty_reader(
     fd: i32,
+    win_handle: u64,
+    move sink: std.sync.Sink<Vec<u8>>,
+    move stop: std.sync.Shared<std.sync.Atomic<u32>>,
+    move wake_pending: std.sync.Shared<std.sync.Atomic<u32>>,
+) needs { HostWake, WinPty, std.os.Libc, Crt, std.Unsafe } {
+    match std.os.target() {
+        .Windows => cr_pty_reader_win(win_handle, move sink, move stop, move wake_pending),
+        .Linux => cr_pty_reader_posix(fd, move sink, move stop, move wake_pending),
+        .MacOs => cr_pty_reader_posix(fd, move sink, move stop, move wake_pending),
+        .Wasm => cr_pty_reader_posix(fd, move sink, move stop, move wake_pending),
+    }
+}
+
+priv fn cr_pty_reader_posix(
+    fd: i32,
     move sink: std.sync.Sink<Vec<u8>>,
     move stop: std.sync.Shared<std.sync.Atomic<u32>>,
     move wake_pending: std.sync.Shared<std.sync.Atomic<u32>>,
@@ -37,6 +52,12 @@ priv fn cr_pty_reader(
     defer std.sync.Shared.release_atomic<u32>(move stop)
     defer std.sync.Shared.release_atomic<u32>(move wake_pending)
     defer std.sync.Sink.release<Vec<u8>>(move sink)
+    if std.os.target() is .Windows {
+        let _ = fd
+        let _ = sink.try_send(Vec.new<u8>())
+        cr_wake_ui(wake_pending)
+        return ()
+    }
     if fd < 0i32 {
         let _ = sink.try_send(Vec.new<u8>())
         cr_wake_ui(wake_pending)
@@ -112,6 +133,83 @@ priv fn cr_pty_reader(
             cr_wake_ui(wake_pending)
             running = false
         } else if sent {
+            cr_wake_ui(wake_pending)
+        }
+    }
+}
+
+/// Windows ConPTY output pipe reader: PeekNamedPipe + ReadFile on the raw output HANDLE from
+/// pty.WaitHandle.WindowsPipe. Runs in the worker thread while the UI thread owns pty.Pty for
+/// input/resize/close; the pipe is drained non-blockingly in small batches.
+priv fn cr_pty_reader_win(
+    win_handle: u64,
+    move sink: std.sync.Sink<Vec<u8>>,
+    move stop: std.sync.Shared<std.sync.Atomic<u32>>,
+    move wake_pending: std.sync.Shared<std.sync.Atomic<u32>>,
+) needs { WinPty, HostWake, Crt, std.Unsafe } {
+    defer std.sync.Shared.release_atomic<u32>(move stop)
+    defer std.sync.Shared.release_atomic<u32>(move wake_pending)
+    defer std.sync.Sink.release<Vec<u8>>(move sink)
+    if win_handle == 0u64 {
+        let _ = sink.try_send(Vec.new<u8>())
+        cr_wake_ui(wake_pending)
+        return ()
+    }
+    let buf: u64 = raw_alloc(cr_READ_CHUNK)
+    if buf == 0u64 {
+        let _ = sink.try_send(Vec.new<u8>())
+        cr_wake_ui(wake_pending)
+        return ()
+    }
+    defer raw_free(buf)
+    let avail_slot: u64 = raw_alloc(4u64)
+    let read_slot: u64 = raw_alloc(4u64)
+    if avail_slot == 0u64 || read_slot == 0u64 {
+        if avail_slot != 0u64 { raw_free(avail_slot) }
+        if read_slot != 0u64 { raw_free(read_slot) }
+        let _ = sink.try_send(Vec.new<u8>())
+        cr_wake_ui(wake_pending)
+        return ()
+    }
+    defer raw_free(avail_slot)
+    defer raw_free(read_slot)
+    let running = true
+    let capacity: u32 = cr_READ_CHUNK.to_u32()
+    while running && !cr_stop_requested(stop) {
+        raw_put_u32(avail_slot, 0u32)
+        raw_put_u32(read_slot, 0u32)
+        let peeked: i32 = WinPty.peek_named_pipe(win_handle, 0u64, 0u32, 0u64, avail_slot, 0u64)
+        if peeked == 0i32 {
+            let _ = sink.try_send(Vec.new<u8>())
+            cr_wake_ui(wake_pending)
+            running = false
+            continue
+        }
+        let avail: u32 = raw_u32(avail_slot)
+        if avail == 0u32 {
+            WinPty.sleep(5u32)
+            continue
+        }
+        let want: u32 = if avail > capacity { capacity } else { avail }
+        let rok: i32 = WinPty.read_file(win_handle, buf, want, read_slot, 0u64)
+        if rok == 0i32 {
+            let _ = sink.try_send(Vec.new<u8>())
+            cr_wake_ui(wake_pending)
+            running = false
+            continue
+        }
+        let n: u32 = raw_u32(read_slot)
+        if n == 0u32 {
+            WinPty.sleep(2u32)
+            continue
+        }
+        let chunk: Vec<u8> = raw_load_vec(buf, n.to_u64())
+        let sent: bool = false
+        match sink.try_send(chunk) {
+            .Ok(()) => { sent = true }
+            .Err(_) => { running = false }
+        }
+        if sent {
             cr_wake_ui(wake_pending)
         }
     }
