@@ -126,13 +126,14 @@ priv struct CrCfgArgs {
     mode_override: Option<CrMode> = .None,
     scheme_override: Option<CrScheme> = .None,
     page: u64 = 0u64,
+    reload: bool = false,
     show_help: bool = false,
     show_version: bool = false,
     error: Option<str> = .None,
 }
 
 priv fn cr_cfg_usage() -> str {
-    "crimson-config is confined to Crimson: type `crimson-config` (or `crimson config`)\ninside a running Crimson terminal to open the embedded theme selector. Running it\nfrom another terminal is refused.\n\nHeadless development/testing options:\n  --mode <dark|light>    start on this mode (with --screenshot)\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  --screenshot <png>     render the selector headlessly and exit\n  --page <appearance|terminal>  selector page for --screenshot\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
+    "crimson-config is confined to Crimson: type `crimson-config` (or `crimson config`)\ninside a running Crimson terminal to open the embedded selector, or\n`crimson-config reload` to re-read the saved config and apply it to the current\nCrimson window. Running it from another terminal is refused.\n\nHeadless development/testing options:\n  --mode <dark|light>    start on this mode (with --screenshot)\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  --screenshot <png>     render the selector headlessly and exit\n  --page <appearance|terminal>  selector page for --screenshot\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
 }
 
 priv fn cr_cfg_parse_args(words: Vec<str>) -> CrCfgArgs {
@@ -152,6 +153,8 @@ priv fn cr_cfg_parse_args(words: Vec<str>) -> CrCfgArgs {
             } else if a.error is .None {
                 a.error = .Some("--screenshot needs a path")
             }
+        } else if w == "reload" {
+            a.reload = true
         } else if w == "--page" {
             if i + 1u64 < n {
                 i += 1u64
@@ -843,7 +846,7 @@ priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64
 
         // Scrollback cards.
         let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 11u64, "SCROLLBACK", t.cursor, p.base_bg, CFG_F_BOLD)
-        let _ = cr_cfg_put_text(mut cells, cols, rows, 16u64, 11u64, "lines kept per tab (new tabs)", p.dim, p.base_bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 16u64, 11u64, "scrollback lines per tab (applies live)", p.dim, p.base_bg, 0u32)
         let sb_i: u64 = 0u64
         while sb_i < cr_scrollback_count() {
             let n: u64 = cr_scrollback_at(sb_i)
@@ -872,7 +875,7 @@ priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64
             )
             w_i += 1u64
         }
-        let w_desc: str = "Selected: ${app.cols}x${app.rows} — applied on the next launch"
+        let w_desc: str = "Selected: ${app.cols}x${app.rows} — applies live to this window"
         let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 17u64, w_desc, p.dim, p.base_bg, 0u32)
 
         let blink_txt: str = if app.blink { "on" } else { "off" }
@@ -892,7 +895,7 @@ priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64
     let note: str = if app.page == 0u64 {
         "  Appearance changes apply live to Crimson windows."
     } else {
-        "  Shell/history apply to new tabs; window size to new windows."
+        "  Appearance, blink, scrollback and size apply live; shell to new tabs."
     }
     let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 28u64, note, p.dim, p.base_bg, 0u32)
 }
@@ -1058,17 +1061,27 @@ pub fn cr_run_config(words: Vec<str>) -> u8
     if a.screenshot is .None {
         // A Crimson terminal exports CRIMSON_CONTROL_FILE to its children. Running the command
         // normally inside that terminal leaves a request file so the existing Crimson window
-        // opens the embedded selector instead of printing the confinement error.
+        // opens the embedded selector or reloads the saved config instead of printing the
+        // confinement error.
         if std.sys.Env.var("CRIMSON_CONTROL_FILE") is .Some(path) {
+            let request: str = if a.reload { "reload\n" } else { "open\n" }
             let ok: bool = try {
-                std.sys.write_text(path, "open\n")?
+                std.sys.write_text(path, request)?
                 true
             } catch {
                 std.sys.IoError { .. } => false,
             }
             if ok { return 0u8 }
         }
-        cr_cfg_write_err("crimson-config: this command is confined to Crimson. Type `crimson-config` inside a Crimson terminal.\n")
+        if a.reload {
+            cr_cfg_write_err("crimson-config reload: this command is confined to Crimson. Run it inside a Crimson terminal.\n")
+        } else {
+            cr_cfg_write_err("crimson-config: this command is confined to Crimson. Type `crimson-config` inside a Crimson terminal.\n")
+        }
+        return 2u8
+    }
+    if a.reload {
+        cr_cfg_write_err("crimson-config: reload cannot be combined with --screenshot\n")
         return 2u8
     }
     let initial: CrConfig = cr_config_load()

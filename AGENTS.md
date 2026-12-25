@@ -89,8 +89,9 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   `theme.blood`. The shell paths are resolved at spawn in `main.blood`.
 - Theme contrast is a requirement, not decoration: body ink must stay far above WCAG AAA and every
   palette's cursor/link/chromatic ANSI colors >= 4.5:1 against its ground (tested for all 16
-  mode×scheme palettes). Running windows poll the config file every 250 ms and hot-reload the
-  terminal palette; `--mode`/`--scheme` override it for one run. In-window changes apply instantly.
+  mode×scheme palettes). Running windows poll the config file every 500 ms and hot-reload every
+  setting via `cr_apply_config_live`; `--mode`/`--scheme` override it for one run. In-window
+  changes apply instantly, and `crimson-config reload` forces an immediate reread.
 - `exit`/PTY EOF closes the Crimson window automatically after presenting the final frame; do not
   reintroduce an "press Enter to close" wait. Typing `crimson-config`/`crimson config` in the
   terminal is intercepted by the command buffer and opens the embedded config overlay in the same
@@ -106,14 +107,19 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   selector; `cr_run_config` refuses any interactive invocation outside Crimson (exit 2).
   Crimson exports `CRIMSON_CONTROL_FILE` to its child shells; if `crimson-config` is executed as a
   subprocess inside Crimson (for example after Tab completion or a shell alias), it writes that
-  request file and returns 0, and the running Crimson loop opens the embedded overlay. Other
-  terminals lack the env var and still get exit 2. `--screenshot` is the sole headless dev/test
-  path. The embedded selector has two pages
-  (Tab switches): Appearance (mode/schemes/preview) and Terminal (shell Auto/Bash/Zsh/Fish/Sh,
-  cursor blink, scrollback 500/1000/2000/5000, base window 80x24/100x30/120x34). Config must
-  affect only Crimson: `cr_resolve_shell` chooses the shell for Crimson-spawned tabs and sets
-  `SHELL` only in that child's env; never call `chsh` or touch login-shell files. Blink applies
-  live; shell/scrollback apply to new tabs; window size applies on the next launch.
+  request file (`open`) and returns 0, and the running Crimson loop opens the embedded overlay.
+  `crimson-config reload` (or `crimson config reload`) writes `reload` to the same request file;
+  the Crimson loop re-reads the saved config and calls `cr_apply_config_live` immediately. Direct
+  typing of either command is intercepted by the command buffer. Other terminals lack the env var
+  and still get exit 2. `--screenshot` is the sole headless dev/test path. The embedded selector
+  has two pages (Tab switches): Appearance (mode/schemes/preview) and Terminal (shell
+  Auto/Bash/Zsh/Fish/Sh, cursor blink, scrollback 500/1000/2000/5000, base window
+  84x29/100x30/120x34). Saving an embedded change applies it live to the current window
+  (`cr_apply_config_live`: palette, blink, scrollback limit and SDL window size) and other windows
+  hot-reload from the config file within 500 ms. Config must affect only Crimson:
+  `cr_resolve_shell` chooses the shell for Crimson-spawned tabs and sets `SHELL` only in that
+  child's env; never call `chsh` or touch login-shell files. Shell selection applies to new tabs;
+  appearance, blink, scrollback and window size apply live.
 - Tabs/session/search/hyperlinks: tabs live in `CrTab` inside `CrApp` (`active` index, tab bar row
   0, search per tab). Keep one shared worker and tag chunks with a 4-byte tab id; worker commands
   are 17 bytes (kind, tab, fd, win). Session restore only runs for plain shell sessions (skipped

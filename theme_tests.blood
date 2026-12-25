@@ -183,7 +183,7 @@ test "config directory extraction handles root, nested, bare and Windows paths" 
     assert cr_config_dir_of("C:\\Users\\u\\config") == "C:\\Users\\u"
 }
 
-test "command buffer recognizes crimson-config and crimson config only" {
+test "command buffer recognizes crimson-config open and reload commands" {
     let b: [u8; 32] = [0u8; 32]
     let a: str = "crimson-config"
     let i: u64 = 0u64
@@ -192,6 +192,7 @@ test "command buffer recognizes crimson-config and crimson config only" {
         i += 1u64
     }
     assert cr_cmd_match(b, a.len(), false)
+    assert cr_cmd_config_action(b, a.len(), false) == 1u32
     assert !cr_cmd_match(b, a.len() - 1u64, false)
     assert !cr_cmd_match(b, a.len(), true)
     assert !cr_cmd_match(b, 33u64, false)
@@ -203,7 +204,35 @@ test "command buffer recognizes crimson-config and crimson config only" {
         j += 1u64
     }
     assert cr_cmd_match(c, spaced.len(), false)
+    assert cr_cmd_config_action(c, spaced.len(), false) == 1u32
     assert !cr_cmd_match(b, 0u64, false)
+
+    let r: [u8; 32] = [0u8; 32]
+    let reload: str = "  crimson-config  RELOAD  "
+    let k: u64 = 0u64
+    while k < reload.len() {
+        r[k] = reload.byte(k)
+        k += 1u64
+    }
+    assert cr_cmd_config_action(r, reload.len(), false) == 2u32
+    assert !cr_cmd_match(r, reload.len(), false)
+    let r2: [u8; 32] = [0u8; 32]
+    let reload2: str = "crimson config reload"
+    let m: u64 = 0u64
+    while m < reload2.len() {
+        r2[m] = reload2.byte(m)
+        m += 1u64
+    }
+    assert cr_cmd_config_action(r2, reload2.len(), false) == 2u32
+    let bad: [u8; 32] = [0u8; 32]
+    let bad_cmd: str = "crimson-config reload extra"
+    let q: u64 = 0u64
+    while q < bad_cmd.len() {
+        bad[q] = bad_cmd.byte(q)
+        q += 1u64
+    }
+    assert cr_cmd_config_action(bad, bad_cmd.len(), false) == 0u32
+    assert cr_cmd_config_action(b, a.len(), true) == 0u32
 }
 
 test "embedded config overlay renders centered into a terminal-sized grid" {
@@ -303,7 +332,7 @@ test "terminal config page selects shell, blink, scrollback and window size" {
         let a4: u32 = cr_cfg_session_key(mut sess, 7u32, 0u32, 0u32) // Standard -> Compact
         assert (a4 & CR_CFG_ACT_CHANGED) != 0u32
         let wcfg: CrConfig = cr_cfg_session_config(sess)
-        assert wcfg.cols == 80u64 && wcfg.rows == 24u64
+        assert wcfg.cols == 84u64 && wcfg.rows == 29u64
         assert cr_cfg_session_key(mut sess, 2u32, 0u32, 0u32) == 0u32 // Tab -> Appearance
         let a5: u32 = cr_cfg_session_key(mut sess, 8u32, 0u32, 0u32)
         assert (a5 & CR_CFG_ACT_CHANGED) != 0u32 && cr_cfg_session_config(sess).mode == .Light
@@ -313,6 +342,6 @@ test "terminal config page selects shell, blink, scrollback and window size" {
             std.sys.IoError { .. } => .None,
             std.Malformed { .. } => .None,
         }
-        assert saved == .Some("mode=light\nscheme=crimson\nshell=bash\nblink=off\nscrollback=5000\ncols=80\nrows=24\n")
+        assert saved == .Some("mode=light\nscheme=crimson\nshell=bash\nblink=off\nscrollback=5000\ncols=84\nrows=29\n")
     }
 }

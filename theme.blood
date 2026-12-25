@@ -212,7 +212,7 @@ pub fn cr_window_count() -> u64 {
 
 pub fn cr_window_cols(index: u64) -> u64 {
     match index {
-        0u64 => 80u64,
+        0u64 => 84u64,
         2u64 => 120u64,
         _ => 100u64,
     }
@@ -220,7 +220,7 @@ pub fn cr_window_cols(index: u64) -> u64 {
 
 pub fn cr_window_rows(index: u64) -> u64 {
     match index {
-        0u64 => 24u64,
+        0u64 => 29u64,
         2u64 => 34u64,
         _ => 30u64,
     }
@@ -228,14 +228,14 @@ pub fn cr_window_rows(index: u64) -> u64 {
 
 pub fn cr_window_name(index: u64) -> str {
     match index {
-        0u64 => "Compact 80x24",
+        0u64 => "Compact 84x29",
         2u64 => "Wide 120x34",
         _ => "Standard 100x30",
     }
 }
 
 pub fn cr_window_index(cols: u64, rows: u64) -> u64 {
-    if cols == 80u64 && rows == 24u64 { return 0u64 }
+    if cols == 84u64 && rows == 29u64 { return 0u64 }
     if cols == 120u64 && rows == 34u64 { return 2u64 }
     1u64
 }

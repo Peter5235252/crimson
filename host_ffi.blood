@@ -153,6 +153,7 @@ pub shareable extern service Sdl {
     fn SDL_free(p: u64) = "SDL_free";
     fn SDL_SetClipboardText(text: u64) -> i32 = "SDL_SetClipboardText";
     fn SDL_SetWindowTitle(win: u64, title: u64) = "SDL_SetWindowTitle";
+    fn SDL_SetWindowSize(win: u64, w: i32, h: i32) = "SDL_SetWindowSize";
     fn SDL_SetWindowFullscreen(win: u64, flags: u32) -> i32 = "SDL_SetWindowFullscreen";
     fn SDL_Vulkan_GetInstanceExtensions(win: u64, mut count: u32, names: u64) -> i32 = "SDL_Vulkan_GetInstanceExtensions";
     fn SDL_Vulkan_CreateSurface(win: u64, instance: u64, mut surface: u64) -> i32 = "SDL_Vulkan_CreateSurface";

@@ -58,6 +58,7 @@ tab is open, so a single-tab window uses the full terminal height.
 | Scroll scrollback | Mouse wheel, **Shift+PageUp** / **Shift+PageDown** |
 | Toggle fullscreen | **F11** |
 | Open embedded theme selector | Type `crimson-config` or `crimson config`; **←/→**, **↑/↓** or **Tab**, **R** reset, **Enter** save/close, **Esc** close |
+| Reload saved config now | Type `crimson-config reload` (or `crimson config reload`) in Crimson |
 | Close terminal | Type `exit` |
 
 ## How rendering works today
@@ -195,6 +196,7 @@ crimson --screenshot out.png           # GPU offscreen 2x PNG of the showcase
 crimson --screenshot out.png --cmd "sh demo.sh"   # run a command through a PTY and capture
 crimson config                         # graphical Dark/Light + color scheme selector
 crimson-config                         # built-in alias for `crimson config`
+crimson-config reload                  # re-read the saved config and apply it live
 crimson --mode light --scheme ocean    # one-off override of the saved theme
 crimson-config --screenshot out.png --mode light --scheme ocean
 ```
@@ -228,8 +230,11 @@ crimson-config --screenshot out.png --mode light --scheme ocean
   `mailto:` URLs using `xdg-open` on Linux or `open` on macOS.
 - Typing `crimson-config` (or `crimson config`) at the Crimson prompt switches the **current**
   window to the embedded theme selector; close it with Enter/Esc to return to the same shell.
-  Running `crimson-config` from another terminal is refused: it is a Crimson-confined command.
-  `crimson-config --screenshot <png>` remains as a headless development renderer.
+  Saving a change applies it live to the current Crimson window immediately (including a new
+  window size), with no reopen needed. Type `crimson-config reload` (or `crimson config reload`)
+  to re-read the saved config file and apply it manually. Running these commands from another
+  terminal is refused: they are Crimson-confined commands. `crimson-config --screenshot <png>`
+  remains as a headless development renderer.
 - Typing `exit` (or any shell exit) closes the active tab/window automatically.
 - The window title follows OSC 0/2 from the shell.
 - Apps that enable mouse tracking receive left-button press/release, drag motion and wheel reports
@@ -265,24 +270,26 @@ Crimson (e.g., after Tab completion), it signals the existing Crimson window thr
 request file. Invoking `crimson-config` from any other terminal is refused with a clear message; it
 never opens a standalone selector window. `--screenshot <png>` remains as a headless
 development/testing renderer. The embedded selector has mode cards, scheme cards, a live terminal
-preview with ANSI swatches and a contrast report. Click cards or use **←/→** to choose, **↑/↓** or
-**Tab** to switch rows, **R** to reset to Dark/Crimson, **Enter** to save and close, and **Esc** to
-close. **Tab** switches between two pages:
+preview with ANSI swatches and a contrast report. Click cards or use **←/→** to choose, **↑/↓** to
+switch rows, **Tab** to switch pages, **R** to reset all settings, **Enter** to save and close,
+and **Esc** to close. The two pages are:
 
 - **Appearance (1/2):** Dark/Light mode, eight color schemes, live preview, palette and contrast
   report.
 - **Terminal (2/2):** default shell (**Auto, Bash, Zsh, Fish, Sh**), cursor blink on/off,
-  scrollback lines (**500 / 1000 / 2000 / 5000**), and base window size (**80x24 / 100x30 /
+  scrollback lines (**500 / 1000 / 2000 / 5000**), and base window size (**84x29 / 100x30 /
   120x34**).
 
 Every change saves immediately to `$CRIMSON_CONFIG` if set, else
-`$XDG_CONFIG_HOME/crimson/config`, else `~/.config/crimson/config`, and running Crimson windows
-hot-reload changes in real time (the config file is checked twice a second; embedded changes
-apply instantly). **These settings affect only Crimson:** choosing Bash/Zsh/Fish/Sh changes the
-shell spawned for new Crimson tabs (and sets `SHELL` only in those child processes); it never
-runs `chsh`, edits your login shell, or modifies another terminal. Shell and scrollback choices
-apply to new tabs, window size on the next launch, while appearance and cursor blink apply live.
-`--mode` and `--scheme` override the saved file for one invocation.
+`$XDG_CONFIG_HOME/crimson/config`, else `~/.config/crimson/config`, and applies live to the
+current Crimson window (appearance, cursor blink, scrollback limit and window size); other
+running Crimson windows also hot-reload from the config file (checked every 500 ms). Use
+`crimson-config reload` (or `crimson config reload`) to re-read the saved file and apply it
+manually. **These settings affect only Crimson:** choosing Bash/Zsh/Fish/Sh changes the shell
+spawned for new Crimson tabs (and sets `SHELL` only in those child processes); it never runs
+`chsh`, edits your login shell, or modifies another terminal. Shell selection applies to new
+tabs; appearance, blink, scrollback and window size apply live. `--mode` and `--scheme` override
+the saved file for one invocation.
 
 ## Source layout
 
@@ -343,13 +350,14 @@ apply to new tabs, window size on the next launch, while appearance and cursor b
   is an accent, so long sessions stay readable in both modes. All sixteen palettes are contrast-checked
   in `theme_tests.blood`; the graphical selector saves immediately and running windows apply the
   palette live without a restart. The selector is also embedded in the current terminal window, so
-  switching modes does not spawn another process or window.
-- **Memory and latency.** Scrollback is capped at 2,000 lines (~1.7 MB worst case at 100 columns),
+  switching modes or terminal settings does not spawn another process or window.
+- **Memory and latency.** Scrollback defaults to 2,000 lines (configurable 500–5,000; ~1.7 MB worst case at 100 columns),
   the glyph atlas is 1 MB (2048×512) with a 4,096-entry glyph cache, and PTY batches start at a
   smaller 4 KiB buffer instead of allocating 64 KiB per burst; cold scrollback pages are
   compressed periodically and free heap pages are returned with `std.mem.trim_heap`. The shared
   PTY worker polls all tab fds in one `poll(2)` with a 150 ms command timeout, config polling is
-  2 Hz, and in-window config changes skip cursor-blink redraws and apply the palette directly.
+  2 Hz, and in-window config changes skip cursor-blink redraws while applying palette, blink,
+  scrollback limits and window size live (`crimson-config reload` forces an immediate reread).
 - **Compatibility.** Cursor blink, fullscreen (F11), resize reflow via `pkg/vt`, OSC 133 prompt
   marks (parsed by `pkg/vt`; no jump UI yet), and Kitty keyboard flags sent to the PTY are
   supported. Kitty graphics/image protocols are parsed by `pkg/vt` but not yet rendered natively.

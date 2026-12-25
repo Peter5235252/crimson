@@ -872,6 +872,11 @@ pub fn NativeHost.set_title(s: NativeHost, title: [u8]) needs { Sdl, Crt, std.Un
     }
 }
 
+pub fn NativeHost.set_size(s: NativeHost, w: u32, h: u32) needs { Sdl } {
+    if s.win == 0u64 || s.capture { return }
+    Sdl.SDL_SetWindowSize(s.win, w.to_i32(), h.to_i32())
+}
+
 pub fn NativeHost.set_fullscreen(s: NativeHost, on: u64) needs { Sdl } {
     if s.win == 0u64 || s.capture { return }
     let flags: u32 = if on != 0u64 { SDL_WINDOW_FULLSCREEN_DESKTOP } else { 0u32 }

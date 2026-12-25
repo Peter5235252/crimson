@@ -67,7 +67,7 @@ priv struct CrArgs {
 }
 
 pub fn cr_usage() -> str {
-    "usage: crimson [options]\n       crimson config [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux).\nWarm blush ink on near-black by default; readable Dark/Light modes and eight color schemes.\n`crimson config` (alias: `crimson-config`) opens the embedded theme selector inside Crimson.\n\nOptions:\n  --cmd <command>        run a command instead of the default shell\n  --dir <path>           start in this working directory\n  --demo                 print the Crimson showcase before the shell\n  --screenshot <png>     render the showcase headlessly to a 2x PNG and exit\n  --mode <dark|light>    override the saved appearance mode\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n\nShortcuts:\n  Ctrl+Shift+T           new tab (max 8); Ctrl+Shift+W closes the active tab\n  Ctrl+Tab / Ctrl+Shift+Tab  cycle tabs; the top tab strip is clickable\n  Ctrl+Shift+F           search scrollback; Enter/Shift+Enter navigate, Esc closes\n  Ctrl+Click             open an OSC 8 or plain http(s)/file/mailto hyperlink\n  crimson-config         open the embedded selector (confined to Crimson)\n"
+    "usage: crimson [options]\n       crimson config [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux).\nWarm blush ink on near-black by default; readable Dark/Light modes and eight color schemes.\n`crimson config` (alias: `crimson-config`) opens the embedded theme selector inside Crimson;\n`crimson-config reload` re-reads the saved config and applies it live.\n\nOptions:\n  --cmd <command>        run a command instead of the default shell\n  --dir <path>           start in this working directory\n  --demo                 print the Crimson showcase before the shell\n  --screenshot <png>     render the showcase headlessly to a 2x PNG and exit\n  --mode <dark|light>    override the saved appearance mode\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n\nShortcuts:\n  Ctrl+Shift+T           new tab (max 8); Ctrl+Shift+W closes the active tab\n  Ctrl+Tab / Ctrl+Shift+Tab  cycle tabs; the top tab strip is clickable\n  Ctrl+Shift+F           search scrollback; Enter/Shift+Enter navigate, Esc closes\n  Ctrl+Click             open an OSC 8 or plain http(s)/file/mailto hyperlink\n  crimson-config         open the embedded selector (confined to Crimson)\n  crimson-config reload  re-read saved config and apply it to this Crimson window\n"
 }
 
 pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
@@ -311,6 +311,7 @@ priv struct CrApp {
     cursor_on: bool,
     fullscreen: bool,
     want_config: bool,
+    want_reload: bool,
 }
 
 priv fn cr_tab_make(move term: vt.Terminal, move pt: pty.Pty, id: u32, cwd: str, theme: CrTheme) -> CrTab {
@@ -388,6 +389,66 @@ priv fn cr_apply_theme(mut app: CrApp, cfg: CrConfig) needs { pty.PtySys, std.os
     }
     app.config = cfg
     app.theme = t
+    app.dirty = true
+}
+
+priv fn cr_clamp_config(cfg: CrConfig) -> CrConfig {
+    let out: CrConfig = cfg
+    if out.cols < 40u64 { out.cols = 40u64 } else if out.cols > 300u64 { out.cols = 300u64 }
+    if out.rows < 12u64 { out.rows = 30u64 } else if out.rows > 100u64 { out.rows = 100u64 }
+    if out.scrollback < 100u64 { out.scrollback = 500u64 } else if out.scrollback > 20_000u64 { out.scrollback = 20_000u64 }
+    out
+}
+
+priv fn cr_tab_apply_scrollback(mut tab: CrTab, lines: u64) {
+    let r: u64 = tab.term.rows()
+    let c: u64 = tab.term.cols()
+    let sb: u64 = if lines < 100u64 { 500u64 } else if lines > 20_000u64 { 20_000u64 } else { lines }
+    let mb: u64 = vt.default_scrollback_bytes(r, c, sb)
+    tab.term.scrollback_bytes = mb
+    tab.term.primary.max_bytes = mb
+    let rows_cap: u64 = vt.PAGE_CELLS / c
+    let min_pages: u64 = ((r + rows_cap - 1u64) / rows_cap) + 2u64
+    let req_pages: u64 = mb / vt.PAGE_CELL_BYTES
+    let max_pages: u64 = if req_pages < min_pages { min_pages } else { req_pages }
+    let max_total_rows: u64 = if mb > 0u64 && req_pages < min_pages { r + (mb / vt.row_budget_bytes(c)) } else { 0u64 }
+    tab.term.primary.pages.max_pages = max_pages
+    tab.term.primary.pages.max_total_rows = max_total_rows
+}
+
+/// Applies every config field live to the current Crimson window: theme, blink, shell (for new
+/// tabs), scrollback limits on all tabs, and the configured window size.
+priv fn cr_apply_config_live(mut app: CrApp, host: NativeHost, raw_cfg: CrConfig) needs { std.Unsafe, Crt, Sdl, pty.PtySys, std.os.Libc } {
+    let cfg: CrConfig = cr_clamp_config(raw_cfg)
+    let prev_cols: u64 = app.config.cols
+    let prev_rows: u64 = app.config.rows
+    cr_apply_theme(mut app, cfg)
+    let i: u64 = 0u64
+    while i < app.tabs.len() {
+        cr_tab_apply_scrollback(mut app.tabs[i], cfg.scrollback)
+        i += 1u64
+    }
+    let new_cols: u64 = cfg.cols
+    let new_view_rows: u64 = cfg.rows
+    let new_rows: u64 = if new_view_rows > app.tab_bar_rows { new_view_rows - app.tab_bar_rows } else { 1u64 }
+    let size_changed: bool = cfg.cols != prev_cols || cfg.rows != prev_rows
+    if size_changed && (new_cols != app.cols || new_rows != app.rows) {
+        app.cols = new_cols
+        app.rows = new_rows
+        let ri: u64 = 0u64
+        while ri < app.tabs.len() {
+            app.tabs[ri].sel.active = false
+            app.tabs[ri].dragging = false
+            app.tabs[ri].term.resize(new_rows, new_cols)
+            cr_tab_drain_replies(mut app.tabs[ri])
+            cr_pty_resize(app.tabs[ri].pt, new_rows, new_cols)
+            ri += 1u64
+        }
+        let ww: u32 = new_cols.to_u32() * app.cell_w + app.pad_x * 2u32
+        let wh: u32 = new_view_rows.to_u32() * app.cell_h + app.pad_y * 2u32
+        host.set_size(ww, wh)
+        app.dirty = true
+    }
     app.dirty = true
 }
 
@@ -691,20 +752,28 @@ priv fn cr_control_path() -> str needs { std.sys.Process, std.sys.Env } {
     std.path.join(base, name)
 }
 
-priv fn cr_control_take(path: str) -> bool needs { std.sys.Fs } {
+/// 0 = none, 1 = open selector, 2 = reload config for the current window.
+priv fn cr_control_take(path: str) -> u32 needs { std.sys.Fs } {
     let exists: bool = try {
         std.sys.Fs.exists(path)?
     } catch {
         std.sys.IoError { .. } => false,
     }
-    if !exists { return false }
+    if !exists { return 0u32 }
+    let action: u32 = try {
+        let txt: str = std.sys.Fs.read_text(path)?
+        if txt.contains("reload") { 2u32 } else { 1u32 }
+    } catch {
+        std.sys.IoError { .. } => 1u32,
+        std.Malformed { .. } => 1u32,
+    }
     let _ = try {
         std.sys.Fs.remove_tree(path)?
         true
     } catch {
         std.sys.IoError { .. } => false,
     }
-    true
+    action
 }
 
 priv fn cr_path_exists(path: str) -> bool needs { std.sys.Fs } {
@@ -942,31 +1011,53 @@ priv fn cr_cmd_backspace(mut app: CrApp) {
     }
 }
 
-priv fn cr_cmd_match(bytes: [u8; 32], len: u64, overflow: bool) -> bool {
-    if overflow || len == 0u64 || len > 32u64 { return false }
+/// Returns 1 for `crimson-config` / `crimson config` (open selector), 2 for an appended
+/// `reload` argument (re-read saved config now), and 0 for anything else.
+priv fn cr_cmd_config_action(bytes: [u8; 32], len: u64, overflow: bool) -> u32 {
+    if overflow || len == 0u64 || len > 32u64 { return 0u32 }
     let start: u64 = 0u64
     while start < len && bytes[start] == 32u8 { start += 1u64 }
     let end: u64 = len
     while end > start && bytes[end - 1u64] == 32u8 { end -= 1u64 }
     let n: u64 = end - start
-    if n != 14u64 { return false }
+    if n < 14u64 { return 0u32 }
     let a: str = "crimson-config"
     let b: str = "crimson config"
     let ma: bool = true
     let mb: bool = true
     let i: u64 = 0u64
-    while i < n {
+    while i < 14u64 {
         let v: u8 = bytes[start + i]
         if v != a.byte(i) { ma = false }
         if v != b.byte(i) { mb = false }
         i += 1u64
     }
-    ma || mb
+    if !ma && !mb { return 0u32 }
+    if n == 14u64 { return 1u32 }
+    let p: u64 = start + 14u64
+    if bytes[p] != 32u8 { return 0u32 }
+    let w: u64 = p + 1u64
+    while w < end && bytes[w] == 32u8 { w += 1u64 }
+    let rlen: u64 = end - w
+    if rlen != 6u64 { return 0u32 }
+    let reload: str = "reload"
+    let k: u64 = 0u64
+    while k < 6u64 {
+        let v: u8 = bytes[w + k]
+        let lv: u8 = if v >= 65u8 && v <= 90u8 { v + 32u8 } else { v }
+        if lv != reload.byte(k) { return 0u32 }
+        k += 1u64
+    }
+    2u32
+}
+
+priv fn cr_cmd_match(bytes: [u8; 32], len: u64, overflow: bool) -> bool {
+    cr_cmd_config_action(bytes, len, overflow) == 1u32
 }
 
 priv fn cr_cmd_is_config(app: CrApp) -> bool {
     let idx: u64 = app.active
-    cr_cmd_match(app.tabs[idx].cmd, app.tabs[idx].cmd_len, app.tabs[idx].cmd_overflow)
+    cr_cmd_config_action(app.tabs[idx].cmd, app.tabs[idx].cmd_len, app.tabs[idx].cmd_overflow) != 0u32
 }
 
 /// Sends DEL for every typed byte so the shell erases the intercepted command before the overlay.
@@ -1319,9 +1410,10 @@ priv fn cr_handle_key(
         return ()
     }
     if code == 1u32 && !ctrl && !alt && !superk && cr_cmd_is_config(app) && !app.tabs[idx].term.is_alt_screen() {
+        let cfg_act: u32 = cr_cmd_config_action(app.tabs[idx].cmd, app.tabs[idx].cmd_len, app.tabs[idx].cmd_overflow)
         cr_cmd_erase_shell(mut app)
         cr_cmd_clear(mut app)
-        app.want_config = true
+        if cfg_act == 2u32 { app.want_reload = true } else { app.want_config = true }
         return ()
     }
     if code == 3u32 {
@@ -1977,6 +2069,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         cursor_on: true,
         fullscreen: false,
         want_config: false,
+        want_reload: false,
     }
     cr_app_sync_tab_bar(mut app)
     if args.demo {
@@ -2040,7 +2133,16 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 
             while open {
                 let now: u64 = std.sys.Clock.now()
-                if !config_open && cr_control_take(control_path) {
+                let ctl: u32 = cr_control_take(control_path)
+                if ctl == 2u32 {
+                    let disk_cfg: CrConfig = cr_config_load()
+                    active_cfg = disk_cfg
+                    cr_apply_config_live(mut app, host, active_cfg)
+                    if config_open { cr_cfg_session_sync(mut config_ui, active_cfg) }
+                    app.dirty = true
+                    input_dirty = true
+                    if trace_on { cr_trace("config reloaded by command mode=${cr_mode_name(active_cfg.mode)} scheme=${cr_scheme_name(active_cfg.scheme)}") }
+                } else if ctl == 1u32 && !config_open {
                     config_open = true
                     cr_cfg_session_reset(mut config_ui, active_cfg)
                     host.set_title(std.bytes.of_str("Crimson Config"))
@@ -2060,7 +2162,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                     let disk_cfg: CrConfig = cr_config_load()
                     if disk_cfg != active_cfg {
                         active_cfg = disk_cfg
-                        cr_apply_theme(mut app, active_cfg)
+                        cr_apply_config_live(mut app, host, active_cfg)
                         if config_open { cr_cfg_session_sync(mut config_ui, active_cfg) }
                         if trace_on { cr_trace("config hot-reload mode=${cr_mode_name(active_cfg.mode)} scheme=${cr_scheme_name(active_cfg.scheme)}") }
                     }
@@ -2281,7 +2383,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                             let act: u32 = cr_cfg_session_key(mut config_ui, ea, eb, ec)
                             if (act & CR_CFG_ACT_CHANGED) != 0u32 {
                                 active_cfg = cr_cfg_session_config(config_ui)
-                                cr_apply_theme(mut app, active_cfg)
+                                cr_apply_config_live(mut app, host, active_cfg)
                                 if trace_on { cr_trace("config hot-reload mode=${cr_mode_name(active_cfg.mode)} scheme=${cr_scheme_name(active_cfg.scheme)}") }
                             }
                             if (act & CR_CFG_ACT_CLOSE) != 0u32 {
@@ -2369,6 +2471,17 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                                         app.tabs[app.active].dragging = false
                                         app.dirty = true
                                         input_dirty = true
+                                        if trace_on { cr_trace("config overlay opened by command") }
+                                    }
+                                    if app.want_reload {
+                                        app.want_reload = false
+                                        let disk_cfg: CrConfig = cr_config_load()
+                                        active_cfg = disk_cfg
+                                        cr_apply_config_live(mut app, host, active_cfg)
+                                        if config_open { cr_cfg_session_sync(mut config_ui, active_cfg) }
+                                        app.dirty = true
+                                        input_dirty = true
+                                        if trace_on { cr_trace("config reloaded by command mode=${cr_mode_name(active_cfg.mode)} scheme=${cr_scheme_name(active_cfg.scheme)}") }
                                     }
                                 }
                             }
@@ -2404,7 +2517,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
                                 let act: u32 = cr_cfg_session_mouse(mut config_ui, vcol, vrow, app.cols, total_rows)
                                 if (act & CR_CFG_ACT_CHANGED) != 0u32 {
                                     active_cfg = cr_cfg_session_config(config_ui)
-                                    cr_apply_theme(mut app, active_cfg)
+                                    cr_apply_config_live(mut app, host, active_cfg)
                                 }
                                 app.dirty = true
                                 input_dirty = true
