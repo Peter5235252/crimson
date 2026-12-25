@@ -138,7 +138,7 @@ priv struct CrCfgArgs {
 }
 
 priv fn cr_cfg_usage() -> str {
-    "usage: crimson-config [options]\n\nGraphical theme selector for Crimson. Choose Dark or Light mode and a colour scheme;\nchanges save immediately to $$CRIMSON_CONFIG or $$XDG_CONFIG_HOME/crimson/config\n(default ~/.config/crimson/config).\n\nOptions:\n  --mode <dark|light>    start on this mode\n  --scheme <name>        crimson | rosewood | ember | ocean\n  --screenshot <png>     render the selector headlessly and exit\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
+    "usage: crimson-config [options]\n\nGraphical theme selector for Crimson. Choose Dark or Light mode and a color scheme;\nchanges save immediately to $$CRIMSON_CONFIG or $$XDG_CONFIG_HOME/crimson/config\n(default ~/.config/crimson/config).\n\nOptions:\n  --mode <dark|light>    start on this mode\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  --screenshot <png>     render the selector headlessly and exit\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
 }
 
 priv fn cr_cfg_parse_args(words: Vec<str>) -> CrCfgArgs {
@@ -371,6 +371,10 @@ priv fn cr_cfg_scheme_index(scheme: CrScheme) -> u64 {
         .Rosewood => 1u64,
         .Ember => 2u64,
         .Ocean => 3u64,
+        .Evergreen => 4u64,
+        .Amethyst => 5u64,
+        .Cobalt => 6u64,
+        .Graphite => 7u64,
     }
 }
 
@@ -407,7 +411,8 @@ priv fn cr_cfg_move_choice(mut app: CrCfgApp, dir: i32) -> bool needs { std.sys.
         return false
     }
     let idx: u64 = cr_cfg_scheme_index(app.scheme)
-    let next: u64 = if dir < 0i32 { if idx == 0u64 { 3u64 } else { idx - 1u64 } } else { (idx + 1u64) % 4u64 }
+    let count: u64 = cr_scheme_count()
+    let next: u64 = if dir < 0i32 { if idx == 0u64 { count - 1u64 } else { idx - 1u64 } } else { (idx + 1u64) % count }
     app.scheme = cr_scheme_at(next)
     app.focus_col = next
     cr_cfg_save_current(mut app)
@@ -466,9 +471,11 @@ priv fn cr_cfg_handle_mouse(mut app: CrCfgApp, col: u64, row: u64) -> bool needs
     }
     if row == 9u64 || row == 10u64 {
         if col >= 4u64 && col < 79u64 {
-            let k: u64 = (col - 4u64) / 19u64
-            let x0: u64 = 4u64 + k * 19u64
-            if k < 4u64 && col >= x0 && col < x0 + 18u64 {
+            let base: u64 = if row == 9u64 { 0u64 } else { 4u64 }
+            let col_i: u64 = (col - 4u64) / 19u64
+            let k: u64 = base + col_i
+            let x0: u64 = 4u64 + col_i * 19u64
+            if k < cr_scheme_count() && col >= x0 && col < x0 + 18u64 {
                 let sc: CrScheme = cr_scheme_at(k)
                 app.focus_row = 1u64
                 app.focus_col = k
@@ -498,8 +505,10 @@ priv fn cr_cfg_draw_card(
     cr_cfg_fill(mut cells, cols, rows, x, y, w, h, bg, bg)
     let line1: str = cr_cfg_card_line(focused, selected, title)
     let _ = cr_cfg_put_text(mut cells, cols, rows, x, y, line1, fg, bg, CFG_F_BOLD)
-    let line2: str = std.text.concat("  ", subtitle)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, x, y + 1u64, line2, fg, bg, 0u32)
+    if h > 1u64 {
+        let line2: str = std.text.concat("  ", subtitle)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, x, y + 1u64, line2, fg, bg, 0u32)
+    }
 }
 
 priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64) {
@@ -537,21 +546,27 @@ priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64
         mode_i += 1u64
     }
 
-    // Scheme cards.
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 8u64, "COLOUR SCHEME", t.cursor, p.base_bg, CFG_F_BOLD)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 19u64, 8u64, "pick an accent family", p.dim, p.base_bg, 0u32)
+    // Scheme cards: two compact rows of four.
+    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 8u64, "COLOR SCHEME", t.cursor, p.base_bg, CFG_F_BOLD)
+    let _ = cr_cfg_put_text(mut cells, cols, rows, 18u64, 8u64, "pick an accent family", p.dim, p.base_bg, 0u32)
     let sc_i: u64 = 0u64
     while sc_i < cr_scheme_count() {
         let sc: CrScheme = cr_scheme_at(sc_i)
-        let sc_x: u64 = 4u64 + sc_i * 19u64
+        let sc_col: u64 = sc_i % 4u64
+        let sc_row: u64 = if sc_i < 4u64 { 9u64 } else { 10u64 }
+        let sc_x: u64 = 4u64 + sc_col * 19u64
         cr_cfg_draw_card(
-            mut cells, cols, rows, sc_x, 9u64, 18u64, 2u64,
-            cr_scheme_name(sc), cr_scheme_desc(sc),
+            mut cells, cols, rows, sc_x, sc_row, 18u64, 1u64,
+            cr_scheme_name(sc), "",
             app.scheme == sc, app.focus_row == 1u64 && app.focus_col == sc_i,
             t, p,
         )
         sc_i += 1u64
     }
+    let sel_x: u64 = cr_cfg_put_text(mut cells, cols, rows, 4u64, 11u64, "Selected: ", p.dim, p.base_bg, 0u32)
+    let sel_x2: u64 = cr_cfg_put_text(mut cells, cols, rows, sel_x, 11u64, cr_scheme_name(app.scheme), t.cursor, p.base_bg, CFG_F_BOLD)
+    let sel_x3: u64 = cr_cfg_put_text(mut cells, cols, rows, sel_x2, 11u64, " — ", p.dim, p.base_bg, 0u32)
+    let _ = cr_cfg_put_text(mut cells, cols, rows, sel_x3, 11u64, cr_scheme_desc(app.scheme), p.dim, p.base_bg, 0u32)
 
     // Live terminal preview.
     let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 12u64, "PREVIEW", t.cursor, p.base_bg, CFG_F_BOLD)

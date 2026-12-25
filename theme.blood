@@ -1,9 +1,9 @@
-/// Crimson's theme system: balanced dark/light modes, four colour schemes, and contrast helpers.
+/// Crimson's theme system: balanced dark/light modes, eight color schemes, and contrast helpers.
 /// Defaults favour long-session readability: a warm blush foreground on a near-black ground with
 /// crimson reserved for accents instead of body text.
 namespace crimson
 
-/// One 8-bit sRGB colour channel triple.
+/// One 8-bit sRGB color channel triple.
 @derive(Copy, Eq, Hash, Show)
 pub struct CrRgb {
     pub r: u8,
@@ -41,13 +41,17 @@ pub enum CrMode {
     Light,
 }
 
-/// Selectable accent/colour scheme.
+/// Selectable accent/color scheme.
 @derive(Copy, Eq, Hash, Show)
 pub enum CrScheme {
     Crimson,
     Rosewood,
     Ember,
     Ocean,
+    Evergreen,
+    Amethyst,
+    Cobalt,
+    Graphite,
 }
 
 /// User configuration persisted by `crimson-config`.
@@ -62,7 +66,7 @@ pub fn cr_mode_count() -> u64 {
 }
 
 pub fn cr_scheme_count() -> u64 {
-    4u64
+    8u64
 }
 
 pub fn cr_mode_at(index: u64) -> CrMode {
@@ -74,6 +78,10 @@ pub fn cr_scheme_at(index: u64) -> CrScheme {
         1u64 => .Rosewood,
         2u64 => .Ember,
         3u64 => .Ocean,
+        4u64 => .Evergreen,
+        5u64 => .Amethyst,
+        6u64 => .Cobalt,
+        7u64 => .Graphite,
         _ => .Crimson,
     }
 }
@@ -91,6 +99,10 @@ pub fn cr_scheme_name(scheme: CrScheme) -> str {
         .Rosewood => "Rosewood",
         .Ember => "Ember",
         .Ocean => "Ocean",
+        .Evergreen => "Evergreen",
+        .Amethyst => "Amethyst",
+        .Cobalt => "Cobalt",
+        .Graphite => "Graphite",
     }
 }
 
@@ -107,6 +119,10 @@ pub fn cr_scheme_desc(scheme: CrScheme) -> str {
         .Rosewood => "Dusty rose, plum",
         .Ember => "Amber and copper",
         .Ocean => "Teal and blue",
+        .Evergreen => "Forest green",
+        .Amethyst => "Violet, orchid",
+        .Cobalt => "Royal blue",
+        .Graphite => "Neutral graphite",
     }
 }
 
@@ -137,6 +153,10 @@ pub fn cr_parse_scheme(text: str) -> Option<CrScheme> {
     if cr_eq_ascii_ci(s, "rosewood") { return .Some(.Rosewood) }
     if cr_eq_ascii_ci(s, "ember") { return .Some(.Ember) }
     if cr_eq_ascii_ci(s, "ocean") { return .Some(.Ocean) }
+    if cr_eq_ascii_ci(s, "evergreen") { return .Some(.Evergreen) }
+    if cr_eq_ascii_ci(s, "amethyst") { return .Some(.Amethyst) }
+    if cr_eq_ascii_ci(s, "cobalt") { return .Some(.Cobalt) }
+    if cr_eq_ascii_ci(s, "graphite") { return .Some(.Graphite) }
     .None
 }
 
@@ -154,6 +174,10 @@ pub fn cr_config_text(cfg: CrConfig) -> str {
         .Rosewood => out.push("rosewood"),
         .Ember => out.push("ember"),
         .Ocean => out.push("ocean"),
+        .Evergreen => out.push("evergreen"),
+        .Amethyst => out.push("amethyst"),
+        .Cobalt => out.push("cobalt"),
+        .Graphite => out.push("graphite"),
     }
     out.push("\n")
     out
@@ -204,12 +228,12 @@ priv fn cr_lin_channel(c: u8) -> f32 {
     if x <= 0.04045f32 { x / 12.92f32 } else { ((x + 0.055f32) / 1.055f32).pow(2.4f32) }
 }
 
-/// WCAG relative luminance of an sRGB colour.
+/// WCAG relative luminance of an sRGB color.
 pub fn CrRgb.luminance(c: CrRgb) -> f32 {
     0.2126f32 * cr_lin_channel(c.r) + 0.7152f32 * cr_lin_channel(c.g) + 0.0722f32 * cr_lin_channel(c.b)
 }
 
-/// WCAG contrast ratio between two sRGB colours.
+/// WCAG contrast ratio between two sRGB colors.
 pub fn CrRgb.contrast(a: CrRgb, b: CrRgb) -> f32 {
     let la: f32 = a.luminance()
     let lb: f32 = b.luminance()
@@ -218,7 +242,7 @@ pub fn CrRgb.contrast(a: CrRgb, b: CrRgb) -> f32 {
     (hi + 0.05f32) / (lo + 0.05f32)
 }
 
-/// Packs a colour into `0xRRGGBB` for the renderer's cell words.
+/// Packs a color into `0xRRGGBB` for the renderer's cell words.
 pub fn CrRgb.pack(c: CrRgb) -> u32 {
     c.r.to_u32() * 65536u32 + c.g.to_u32() * 256u32 + c.b.to_u32()
 }
@@ -227,13 +251,13 @@ priv fn rgb(r: u8, g: u8, b: u8) -> CrRgb {
     CrRgb { r, g, b }
 }
 
-/// xterm 6x6x6 colour-cube level for an index 0..5.
+/// xterm 6x6x6 color-cube level for an index 0..5.
 fn cube_level(n: u32) -> u8 {
     if n == 0u32 { 0u8 } else { (55u32 + 40u32 * n).to_u8() }
 }
 
-/// xterm 256-colour index -> sRGB: 0..15 from the Crimson ANSI table, 16..231 from the 6x6x6
-/// cube, 232..255 from the 24-step grey ramp.
+/// xterm 256-color index -> sRGB: 0..15 from the Crimson ANSI table, 16..231 from the 6x6x6
+/// cube, 232..255 from the 24-step gray ramp.
 pub fn CrTheme.indexed(t: CrTheme, idx: u8) -> CrRgb {
     if idx < 16u8 {
         t.ansi[idx.to_u64()]
@@ -292,7 +316,7 @@ pub fn crimson_theme() -> CrTheme {
     }
 }
 
-/// Returns the complete palette for a mode and colour scheme.
+/// Returns the complete palette for a mode and color scheme.
 pub fn theme_for(mode: CrMode, scheme: CrScheme) -> CrTheme {
     match mode {
         .Dark => match scheme {
@@ -382,6 +406,122 @@ pub fn theme_for(mode: CrMode, scheme: CrScheme) -> CrTheme {
                     rgb(221u8, 214u8, 254u8),
                     rgb(103u8, 232u8, 249u8),
                     rgb(240u8, 249u8, 255u8),
+                ],
+            },
+            .Evergreen => CrTheme {
+                fg: rgb(228u8, 240u8, 230u8),
+                bg: rgb(10u8, 16u8, 12u8),
+                cursor: rgb(52u8, 211u8, 153u8),
+                cursor_text: rgb(10u8, 16u8, 12u8),
+                selection_bg: rgb(20u8, 83u8, 45u8),
+                selection_alpha: 0.55f32,
+                match_bg: rgb(20u8, 40u8, 32u8),
+                active_match_bg: rgb(22u8, 163u8, 74u8),
+                link_color: rgb(134u8, 239u8, 172u8),
+                ansi: [
+                    rgb(16u8, 26u8, 20u8),
+                    rgb(248u8, 113u8, 113u8),
+                    rgb(74u8, 222u8, 128u8),
+                    rgb(250u8, 204u8, 21u8),
+                    rgb(96u8, 165u8, 250u8),
+                    rgb(196u8, 181u8, 253u8),
+                    rgb(45u8, 212u8, 191u8),
+                    rgb(220u8, 238u8, 222u8),
+                    rgb(112u8, 135u8, 120u8),
+                    rgb(252u8, 165u8, 165u8),
+                    rgb(134u8, 239u8, 172u8),
+                    rgb(253u8, 230u8, 138u8),
+                    rgb(147u8, 197u8, 253u8),
+                    rgb(221u8, 214u8, 254u8),
+                    rgb(103u8, 232u8, 249u8),
+                    rgb(244u8, 255u8, 246u8),
+                ],
+            },
+            .Amethyst => CrTheme {
+                fg: rgb(237u8, 231u8, 246u8),
+                bg: rgb(14u8, 11u8, 20u8),
+                cursor: rgb(192u8, 132u8, 252u8),
+                cursor_text: rgb(14u8, 11u8, 20u8),
+                selection_bg: rgb(76u8, 29u8, 149u8),
+                selection_alpha: 0.55f32,
+                match_bg: rgb(52u8, 28u8, 78u8),
+                active_match_bg: rgb(147u8, 51u8, 234u8),
+                link_color: rgb(216u8, 180u8, 254u8),
+                ansi: [
+                    rgb(24u8, 20u8, 32u8),
+                    rgb(248u8, 113u8, 113u8),
+                    rgb(110u8, 231u8, 160u8),
+                    rgb(253u8, 230u8, 138u8),
+                    rgb(147u8, 197u8, 253u8),
+                    rgb(216u8, 180u8, 254u8),
+                    rgb(103u8, 232u8, 249u8),
+                    rgb(235u8, 228u8, 244u8),
+                    rgb(140u8, 128u8, 155u8),
+                    rgb(252u8, 165u8, 165u8),
+                    rgb(167u8, 243u8, 208u8),
+                    rgb(254u8, 240u8, 138u8),
+                    rgb(191u8, 219u8, 254u8),
+                    rgb(245u8, 208u8, 254u8),
+                    rgb(165u8, 243u8, 252u8),
+                    rgb(250u8, 245u8, 255u8),
+                ],
+            },
+            .Cobalt => CrTheme {
+                fg: rgb(227u8, 236u8, 248u8),
+                bg: rgb(8u8, 13u8, 24u8),
+                cursor: rgb(96u8, 165u8, 250u8),
+                cursor_text: rgb(8u8, 13u8, 24u8),
+                selection_bg: rgb(30u8, 58u8, 138u8),
+                selection_alpha: 0.55f32,
+                match_bg: rgb(20u8, 37u8, 74u8),
+                active_match_bg: rgb(37u8, 99u8, 235u8),
+                link_color: rgb(147u8, 197u8, 253u8),
+                ansi: [
+                    rgb(17u8, 24u8, 38u8),
+                    rgb(248u8, 113u8, 113u8),
+                    rgb(110u8, 231u8, 160u8),
+                    rgb(253u8, 230u8, 138u8),
+                    rgb(96u8, 165u8, 250u8),
+                    rgb(196u8, 181u8, 253u8),
+                    rgb(103u8, 232u8, 249u8),
+                    rgb(219u8, 231u8, 245u8),
+                    rgb(125u8, 142u8, 168u8),
+                    rgb(252u8, 165u8, 165u8),
+                    rgb(167u8, 243u8, 208u8),
+                    rgb(254u8, 240u8, 138u8),
+                    rgb(147u8, 197u8, 253u8),
+                    rgb(221u8, 214u8, 254u8),
+                    rgb(165u8, 243u8, 252u8),
+                    rgb(240u8, 247u8, 255u8),
+                ],
+            },
+            .Graphite => CrTheme {
+                fg: rgb(233u8, 234u8, 236u8),
+                bg: rgb(17u8, 18u8, 20u8),
+                cursor: rgb(199u8, 204u8, 212u8),
+                cursor_text: rgb(17u8, 18u8, 20u8),
+                selection_bg: rgb(63u8, 68u8, 77u8),
+                selection_alpha: 0.55f32,
+                match_bg: rgb(42u8, 46u8, 52u8),
+                active_match_bg: rgb(148u8, 163u8, 184u8),
+                link_color: rgb(184u8, 196u8, 214u8),
+                ansi: [
+                    rgb(28u8, 30u8, 34u8),
+                    rgb(248u8, 113u8, 113u8),
+                    rgb(134u8, 239u8, 172u8),
+                    rgb(253u8, 230u8, 138u8),
+                    rgb(147u8, 197u8, 253u8),
+                    rgb(216u8, 180u8, 254u8),
+                    rgb(103u8, 232u8, 249u8),
+                    rgb(225u8, 228u8, 233u8),
+                    rgb(138u8, 143u8, 152u8),
+                    rgb(252u8, 165u8, 165u8),
+                    rgb(187u8, 247u8, 208u8),
+                    rgb(254u8, 240u8, 138u8),
+                    rgb(191u8, 219u8, 254u8),
+                    rgb(245u8, 208u8, 254u8),
+                    rgb(165u8, 243u8, 252u8),
+                    rgb(250u8, 250u8, 252u8),
                 ],
             },
         },
@@ -502,11 +642,127 @@ pub fn theme_for(mode: CrMode, scheme: CrScheme) -> CrTheme {
                     rgb(255u8, 255u8, 255u8),
                 ],
             },
+            .Evergreen => CrTheme {
+                fg: rgb(22u8, 40u8, 28u8),
+                bg: rgb(244u8, 250u8, 245u8),
+                cursor: rgb(22u8, 101u8, 52u8),
+                cursor_text: rgb(244u8, 250u8, 245u8),
+                selection_bg: rgb(190u8, 230u8, 200u8),
+                selection_alpha: 0.55f32,
+                match_bg: rgb(220u8, 242u8, 226u8),
+                active_match_bg: rgb(22u8, 163u8, 74u8),
+                link_color: rgb(22u8, 101u8, 52u8),
+                ansi: [
+                    rgb(22u8, 40u8, 28u8),
+                    rgb(185u8, 28u8, 28u8),
+                    rgb(21u8, 128u8, 61u8),
+                    rgb(133u8, 77u8, 14u8),
+                    rgb(29u8, 78u8, 216u8),
+                    rgb(162u8, 28u8, 175u8),
+                    rgb(14u8, 116u8, 144u8),
+                    rgb(216u8, 233u8, 220u8),
+                    rgb(94u8, 114u8, 100u8),
+                    rgb(200u8, 30u8, 30u8),
+                    rgb(22u8, 101u8, 52u8),
+                    rgb(133u8, 77u8, 14u8),
+                    rgb(30u8, 64u8, 175u8),
+                    rgb(134u8, 25u8, 143u8),
+                    rgb(21u8, 94u8, 117u8),
+                    rgb(255u8, 255u8, 255u8),
+                ],
+            },
+            .Amethyst => CrTheme {
+                fg: rgb(36u8, 27u8, 51u8),
+                bg: rgb(250u8, 247u8, 254u8),
+                cursor: rgb(124u8, 58u8, 237u8),
+                cursor_text: rgb(250u8, 247u8, 254u8),
+                selection_bg: rgb(221u8, 204u8, 247u8),
+                selection_alpha: 0.55f32,
+                match_bg: rgb(240u8, 232u8, 252u8),
+                active_match_bg: rgb(147u8, 51u8, 234u8),
+                link_color: rgb(124u8, 58u8, 237u8),
+                ansi: [
+                    rgb(36u8, 27u8, 51u8),
+                    rgb(190u8, 18u8, 60u8),
+                    rgb(21u8, 128u8, 61u8),
+                    rgb(161u8, 98u8, 7u8),
+                    rgb(29u8, 78u8, 216u8),
+                    rgb(162u8, 28u8, 175u8),
+                    rgb(14u8, 116u8, 144u8),
+                    rgb(226u8, 217u8, 240u8),
+                    rgb(111u8, 99u8, 131u8),
+                    rgb(200u8, 30u8, 30u8),
+                    rgb(22u8, 101u8, 52u8),
+                    rgb(133u8, 77u8, 14u8),
+                    rgb(30u8, 64u8, 175u8),
+                    rgb(134u8, 25u8, 143u8),
+                    rgb(21u8, 94u8, 117u8),
+                    rgb(255u8, 255u8, 255u8),
+                ],
+            },
+            .Cobalt => CrTheme {
+                fg: rgb(21u8, 33u8, 54u8),
+                bg: rgb(243u8, 247u8, 253u8),
+                cursor: rgb(29u8, 78u8, 216u8),
+                cursor_text: rgb(243u8, 247u8, 253u8),
+                selection_bg: rgb(191u8, 219u8, 254u8),
+                selection_alpha: 0.55f32,
+                match_bg: rgb(225u8, 237u8, 252u8),
+                active_match_bg: rgb(37u8, 99u8, 235u8),
+                link_color: rgb(29u8, 78u8, 216u8),
+                ansi: [
+                    rgb(21u8, 33u8, 54u8),
+                    rgb(190u8, 18u8, 60u8),
+                    rgb(21u8, 128u8, 61u8),
+                    rgb(161u8, 98u8, 7u8),
+                    rgb(29u8, 78u8, 216u8),
+                    rgb(162u8, 28u8, 175u8),
+                    rgb(14u8, 116u8, 144u8),
+                    rgb(217u8, 226u8, 240u8),
+                    rgb(102u8, 117u8, 140u8),
+                    rgb(200u8, 30u8, 30u8),
+                    rgb(22u8, 101u8, 52u8),
+                    rgb(133u8, 77u8, 14u8),
+                    rgb(30u8, 64u8, 175u8),
+                    rgb(134u8, 25u8, 143u8),
+                    rgb(21u8, 94u8, 117u8),
+                    rgb(255u8, 255u8, 255u8),
+                ],
+            },
+            .Graphite => CrTheme {
+                fg: rgb(28u8, 29u8, 32u8),
+                bg: rgb(247u8, 247u8, 248u8),
+                cursor: rgb(63u8, 70u8, 80u8),
+                cursor_text: rgb(247u8, 247u8, 248u8),
+                selection_bg: rgb(199u8, 204u8, 211u8),
+                selection_alpha: 0.55f32,
+                match_bg: rgb(230u8, 232u8, 235u8),
+                active_match_bg: rgb(71u8, 85u8, 105u8),
+                link_color: rgb(51u8, 65u8, 85u8),
+                ansi: [
+                    rgb(28u8, 29u8, 32u8),
+                    rgb(185u8, 28u8, 28u8),
+                    rgb(21u8, 128u8, 61u8),
+                    rgb(133u8, 77u8, 14u8),
+                    rgb(29u8, 78u8, 216u8),
+                    rgb(134u8, 25u8, 143u8),
+                    rgb(14u8, 116u8, 144u8),
+                    rgb(226u8, 228u8, 232u8),
+                    rgb(107u8, 114u8, 128u8),
+                    rgb(200u8, 30u8, 30u8),
+                    rgb(22u8, 101u8, 52u8),
+                    rgb(133u8, 77u8, 14u8),
+                    rgb(30u8, 64u8, 175u8),
+                    rgb(134u8, 25u8, 143u8),
+                    rgb(21u8, 94u8, 117u8),
+                    rgb(255u8, 255u8, 255u8),
+                ],
+            },
         },
     }
 }
 
 /// One-line identity for `--version`.
 pub fn crimson_tagline() -> str {
-    "crimson 0.2.0 — written in Anomaly's Blood · zero GC · native Vulkan/Metal/D3D12"
+    "crimson 0.2.0 — the terminal written in Blood · zero GC · native Vulkan/Metal/D3D12"
 }

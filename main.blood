@@ -4,7 +4,7 @@
 /// FreeType and the platform GPU API (Vulkan on Linux, Metal on macOS, D3D12 on Windows).
 /// No WebGPU, no wgpu-native. Emulation is pkg/vt (pure-Blood VT500/xterm); PTY is pkg/pty.
 /// The default theme is warm blush ink on a warm near-black ground, with crimson accents;
-/// Dark/Light modes and four colour schemes are selectable with `crimson config` / `crimson-config`.
+/// Dark/Light modes and eight color schemes are selectable with `crimson config` / `crimson-config`.
 namespace crimson
 
 priv const CR_VERSION: str = "0.2.0"
@@ -66,7 +66,7 @@ priv struct CrArgs {
 }
 
 pub fn cr_usage() -> str {
-    "usage: crimson [options]\n       crimson config [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux).\nWarm blush ink on near-black by default; readable Dark/Light modes and four colour schemes.\n`crimson config` (alias: `crimson-config`) opens the graphical theme selector.\n\nOptions:\n  --cmd <command>        run a command instead of the default shell\n  --dir <path>           start in this working directory\n  --demo                 print the Crimson showcase before the shell\n  --screenshot <png>     render the showcase headlessly to a 2x PNG and exit\n  --mode <dark|light>    override the saved appearance mode\n  --scheme <name>        crimson | rosewood | ember | ocean\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
+    "usage: crimson [options]\n       crimson config [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux).\nWarm blush ink on near-black by default; readable Dark/Light modes and eight color schemes.\n`crimson config` (alias: `crimson-config`) opens the graphical theme selector.\n\nOptions:\n  --cmd <command>        run a command instead of the default shell\n  --dir <path>           start in this working directory\n  --demo                 print the Crimson showcase before the shell\n  --screenshot <png>     render the showcase headlessly to a 2x PNG and exit\n  --mode <dark|light>    override the saved appearance mode\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
 }
 
 pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
@@ -989,7 +989,7 @@ priv fn cr_handle_wheel(mut app: CrApp, mut p: pty.Pty, fd: i32, dx: i32, dy: i3
     cr_touch(mut app, now_ns)
 }
 
-/// Answers terminal queries (DA1, DSR, XTWINOPS, OSC colour, kitty keyboard, ...). `pkg/vt`
+/// Answers terminal queries (DA1, DSR, XTWINOPS, OSC color, kitty keyboard, ...). `pkg/vt`
 /// queues the reply bytes as `vt.Event.Reply`; a host that drops them leaves shells such as
 /// fish and bash waiting for a terminal response at startup, which looks like a locked terminal.
 priv fn cr_drain_replies(mut term: vt.Terminal, mut p: pty.Pty, fd: i32) needs { pty.PtySys, std.os.Libc } {

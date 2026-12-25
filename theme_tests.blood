@@ -93,7 +93,7 @@ test "rgb packing and mixing follow the renderer's 0xRRGGBB layout" {
     assert clamped == CRIMSON
 }
 
-test "indexed palette resolves ANSI, the 6x6x6 cube and the grey ramp" {
+test "indexed palette resolves ANSI, the 6x6x6 cube and the gray ramp" {
     let t = crimson_theme()
     assert t.indexed(1u8) == CRIMSON
     assert t.indexed(196u8) == CrRgb { r: 255u8, g: 0u8, b: 0u8 }
@@ -104,9 +104,9 @@ test "indexed palette resolves ANSI, the 6x6x6 cube and the grey ramp" {
     assert t.resolve(vt.Color.Rgb { r: 1u8, g: 2u8, b: 3u8 }, INK) == CrRgb { r: 1u8, g: 2u8, b: 3u8 }
 }
 
-test "every mode and scheme keeps body, cursor, link and chromatic ANSI colours above WCAG AA" {
+test "every mode and scheme keeps body, cursor, link and chromatic ANSI colors above WCAG AA" {
     assert cr_mode_count() == 2u64
-    assert cr_scheme_count() == 4u64
+    assert cr_scheme_count() == 8u64
     assert theme_for(.Dark, .Crimson).fg.contrast(theme_for(.Dark, .Crimson).bg) >= 12.0f32
     let mi: u64 = 0u64
     while mi < cr_mode_count() {
@@ -136,6 +136,10 @@ test "mode and scheme names parse case-insensitively with distinct palettes" {
     assert cr_parse_scheme("RoSeWoOd") == .Some(.Rosewood)
     assert cr_parse_mode("blue") == .None
     assert cr_parse_scheme("neon") == .None
+    assert cr_parse_scheme("evergreen") == .Some(.Evergreen)
+    assert cr_parse_scheme("AMETHYST") == .Some(.Amethyst)
+    assert cr_parse_scheme("Cobalt") == .Some(.Cobalt)
+    assert cr_parse_scheme(" graphite ") == .Some(.Graphite)
     let dark_crimson = theme_for(.Dark, .Crimson)
     let dark_ocean = theme_for(.Dark, .Ocean)
     assert dark_crimson.bg != dark_ocean.bg
@@ -155,11 +159,11 @@ test "mode and scheme names parse case-insensitively with distinct palettes" {
 }
 
 test "config text round-trips mode and scheme and tolerates spacing and comments" {
-    let cfg = CrConfig { mode: .Light, scheme: .Ocean }
-    assert cr_config_text(cfg) == "mode=light\nscheme=ocean\n"
-    let back = cr_config_parse("# theme\n  mode = Light \n scheme = Ocean \nunknown=value\n")
+    let cfg = CrConfig { mode: .Light, scheme: .Amethyst }
+    assert cr_config_text(cfg) == "mode=light\nscheme=amethyst\n"
+    let back = cr_config_parse("# theme\n  mode = Light \n scheme = Amethyst \nunknown=value\n")
     assert back.mode == .Light
-    assert back.scheme == .Ocean
+    assert back.scheme == .Amethyst
     let def = cr_config_parse("mode=blue\nscheme=nope\n")
     assert def.mode == .Dark
     assert def.scheme == .Crimson
@@ -241,6 +245,10 @@ test "config session keyboard and mouse save immediately and Enter closes" {
         assert (actr & CR_CFG_ACT_CHANGED) != 0u32
         let reset_cfg: CrConfig = cr_cfg_session_config(sess2)
         assert reset_cfg.mode == .Dark && reset_cfg.scheme == .Crimson
+        // Second scheme row: Cobalt (index 6) at local x=4+2*19+2=44, screen col 52, row 10.
+        let actm2: u32 = cr_cfg_session_mouse(mut sess2, 52u64, 10u64, 100u64, 30u64)
+        assert (actm2 & CR_CFG_ACT_CHANGED) != 0u32
+        assert cr_cfg_session_config(sess2).scheme == .Cobalt
         let actesc: u32 = cr_cfg_session_key(mut sess2, 4u32, 0u32, 0u32)
         assert (actesc & CR_CFG_ACT_CLOSE) != 0u32
     }

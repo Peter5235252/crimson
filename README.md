@@ -4,7 +4,9 @@
 
 <h1 align="center">Crimson</h1>
 
-<p align="center"><strong>A GPU-accelerated, zero-GC terminal written entirely in <a href="https://github.com/anomalyco/blood">Blood</a> — Anomaly's systems programming language.</strong></p>
+<p align="center"><strong>The terminal written in Blood.</strong></p>
+
+<p align="center">A GPU-accelerated, zero-GC terminal written entirely in <a href="https://github.com/anomalyco/blood">Blood</a> — Anomaly's systems programming language.</p>
 
 <p align="center">
   <a href="https://github.com/Peter5235252/crimson"><img alt="Written in Blood" src="https://img.shields.io/badge/written%20in-Anomaly%27s%20Blood-DC143C?style=for-the-badge"></a>
@@ -28,8 +30,9 @@ frame path.
 
 Default theme: **warm blush ink on a near-black ground** — readable `#F3E5E9` text on `#0E0A0B`
 (16.1:1, WCAG AAA), crimson accent `#F43F5E` for prompts/cursor/selection, and contrast-tuned ANSI
-colours. Eight palettes pair **Dark/Light** modes with four schemes (**Crimson, Rosewood, Ember,
-Ocean**) and are selected with the built-in graphical `crimson-config` alias.
+colors. Sixteen palettes pair **Dark/Light** modes with eight schemes (**Crimson, Rosewood, Ember,
+Ocean, Evergreen, Amethyst, Cobalt, Graphite**) and are selected with the built-in graphical
+`crimson-config` alias.
 
 ![Crimson showcase rendered by the pure-Blood Vulkan host](docs/crimson-showcase.png)
 
@@ -52,8 +55,8 @@ PTY master ──▶ worker.blood (cr_pty_reader) ──▶ unbounded channel �
                                 └─ host_d3d12.blood: COM vtables + D3D12 ──▶ DXGI flip swapchain (Windows)
 ```
 
-- **Cell grid in Blood.** `cr_build_cells` walks the `pkg/vt` viewport, resolves colours against
-  the Crimson palette (ANSI 16, 256-colour cube, truecolour, reverse, dim, selection tint, cursor)
+- **Cell grid in Blood.** `cr_build_cells` walks the `pkg/vt` viewport, resolves colors against
+  the Crimson palette (ANSI 16, 256-color cube, truecolor, reverse, dim, selection tint, cursor)
   and writes four `u32` words per cell.
 - **Host layer in Blood.** `host.blood` opens the SDL2 window, translates SDL events, loads the
   FreeType faces, rasterizes glyphs into a 2048×1024 R8 atlas with an 8192-entry cache, merges
@@ -78,7 +81,7 @@ PTY master ──▶ worker.blood (cr_pty_reader) ──▶ unbounded channel �
   `std.compress.deflate.deflate_zlib` plus a pure-Blood CRC32; no zlib C calls.
 - **Window and input** are SDL2 (`SDL_WINDOW_VULKAN` on Linux, SDL Metal view on macOS, HWND via
   `SDL_GetWindowWMInfo` on Windows); clipboard is SDL2 clipboard; title follows OSC 0/2; terminal
-  queries (`DA1`, `DSR`, `XTWINOPS`, OSC colour, Kitty keyboard, …) are answered from `pkg/vt`'s
+  queries (`DA1`, `DSR`, `XTWINOPS`, OSC color, Kitty keyboard, …) are answered from `pkg/vt`'s
   `Event.Reply`.
 - **Batched PTY worker.** On POSIX a background thread polls the non-blocking master fd, reads up
   to ~512 KiB per batch into a channel and posts one coalesced wake through the stateless
@@ -114,8 +117,8 @@ This is a new terminal written in a language that is itself new and early:
   pixel-identical offscreen renders to the previous C host for the same PTY command and DSR query
   test, and the fullscreen toggle regression produced only `ok=1` frames.
 - **What is checked here:** `blood check`, 19 `blood test` cases (including PNG CRC32, key/mod
-  mapping, GPU ABI struct sizes, contrast of all eight themes, config parsing, command-buffer
-  interception, embedded overlay rendering and headless config-session save/mouse/key behaviour),
+  mapping, GPU ABI struct sizes, contrast of all sixteen themes, config parsing, command-buffer
+  interception, embedded overlay rendering and headless config-session save/mouse/key behavior),
   `blood lint` (our files clean), `./build.sh`, offscreen `--screenshot` renders through Vulkan,
   `crimson-config` headless rendering, hidden-window PTY auto-close and live config hot-reload
   tests (`CRIMSON_TEST_HIDDEN=1`), DSR reply handling, fullscreen toggling on KDE Wayland /
@@ -169,7 +172,7 @@ crimson --dir ~/code                   # working directory
 crimson --demo                         # print the Crimson showcase first
 crimson --screenshot out.png           # GPU offscreen 2x PNG of the showcase
 crimson --screenshot out.png --cmd "sh demo.sh"   # run a command through a PTY and capture
-crimson config                         # graphical Dark/Light + colour scheme selector
+crimson config                         # graphical Dark/Light + color scheme selector
 crimson-config                         # built-in alias for `crimson config`
 crimson --mode light --scheme ocean    # one-off override of the saved theme
 crimson-config --screenshot out.png --mode light --scheme ocean
@@ -178,8 +181,8 @@ crimson-config --screenshot out.png --mode light --scheme ocean
 ### Using it
 
 - Type directly; printable text uses SDL's text input, named/control keys go through `pkg/vt`'s
-  encoder (application cursor keys, newline mode and Kitty keyboard flags are honoured).
-- Terminal queries (`DA1`, cursor position `DSR`, `XTWINOPS`, OSC colour, Kitty keyboard, ...) are
+  encoder (application cursor keys, newline mode and Kitty keyboard flags are honored).
+- Terminal queries (`DA1`, cursor position `DSR`, `XTWINOPS`, OSC color, Kitty keyboard, ...) are
   answered from `pkg/vt`'s `Event.Reply` stream, so shells like fish and bash finish their startup
   probing instead of waiting on an unanswered query.
 - **Ctrl+Shift+C** copies the current selection; **Ctrl+Shift+V** pastes (bracketed paste when the
@@ -205,15 +208,16 @@ contributes little to relative luminance (only its R channel is high), so thin 1
 look dim and halate on black, and the old `#DC143C` ANSI red fell to 4.2:1 (below AA). The new
 palette decouples brand red accents from body ink and checks every palette's contrast.
 
-`theme.blood` defines 2 modes × 4 schemes = 8 palettes as plain data, testable without a window:
+`theme.blood` defines 2 modes × 8 schemes = 16 palettes as plain data, testable without a window:
 
 - **Dark** on warm near-black grounds; **Light** on warm ivory grounds with deep ink text.
 - **Crimson** (classic red), **Rosewood** (dusty rose/plum), **Ember** (amber/copper), **Ocean**
-  (teal/blue).
+  (teal/blue), **Evergreen** (forest green), **Amethyst** (violet/orchid), **Cobalt** (royal blue)
+  and **Graphite** (neutral graphite).
 - Every palette keeps body text far above WCAG AAA (the default is 16.1:1) and keeps cursor, link
-  and chromatic ANSI colours at 4.5:1 or better against its ground; `theme_tests.blood` checks all
-  eight palettes. Each palette defines foreground, ground, cursor, cursor text, selection, link and
-  the 16 ANSI colours.
+  and chromatic ANSI colors at 4.5:1 or better against its ground; `theme_tests.blood` checks all
+  sixteen palettes. Each palette defines foreground, ground, cursor, cursor text, selection, link and
+  the 16 ANSI colors.
 
 `crimson-config` is a built-in alias for `crimson config` (installed as a symlink by `./build.sh`,
 or use a shell alias). Typing `crimson-config` in the Crimson terminal switches the existing window
@@ -235,7 +239,7 @@ renders the selector headlessly.
 | `main.blood` | CLI, cell-grid builder (`cr_build_cells`), input handling, reply draining, render loop, headless capture |
 | `worker.blood` | `cr_pty_reader`: background POSIX PTY reader (fd) or Windows ConPTY pipe reader (HANDLE) → unbounded channel + coalesced SDL wake |
 | `config.blood` | Config path/load/save (`CRIMSON_CONFIG`, XDG, HOME), standalone and embedded (`CrCfgSession`) `crimson-config` cell-grid UI, input loop and headless render |
-| `theme.blood` | Modes, schemes, palettes, contrast maths, config text parse/format, `0xRRGGBB` packing, colour mixing, xterm-256 resolution |
+| `theme.blood` | Modes, schemes, palettes, contrast math, config text parse/format, `0xRRGGBB` packing, color mixing, xterm-256 resolution |
 | `theme_tests.blood` | Theme contrast, palette, config parsing, CLI parsing, title sanitizing and demo-text tests |
 | `host.blood` | `NativeHost`: SDL2 window/events/clipboard, FreeType glyph atlas + cache, quad builder, PNG writer, platform GPU dispatch, `HostWakeLive` |
 | `host_ffi.blood` | Extern services `Crt`, `Sdl`, `Ft`, `WinPty`, SDL/FreeType constants + FreeType LP64 offsets, raw-memory helpers |
@@ -280,7 +284,7 @@ renders the selector headlessly.
 - **Backgrounds.** The renderer clears to the theme ground and only emits background quads for
   cells whose background differs, merging horizontal runs first.
 - **Theme readability and live switching.** Body ink is a high-luminance warm neutral and crimson
-  is an accent, so long sessions stay readable in both modes. All eight palettes are contrast-checked
+  is an accent, so long sessions stay readable in both modes. All sixteen palettes are contrast-checked
   in `theme_tests.blood`; the graphical selector saves immediately and running windows apply the
   palette live without a restart. The selector is also embedded in the current terminal window, so
   switching modes does not spawn another process or window.

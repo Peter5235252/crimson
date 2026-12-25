@@ -66,7 +66,7 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   `pty.EnvPolicy.Overlay` is a struct variant since Blood 0.0.23 (`Overlay { set: ..., unset: ... }`).
 - C ABI records: borrowed `@repr(C)` structs cross as pointers, `move s: S` crosses by value
   (e.g. Metal's `MTLClearColor`/`MTLRegion` `@indirect` wrappers use `move`).
-- Keep `theme.blood` pure data/maths (palettes, contrast, config text parse/format) and cover
+- Keep `theme.blood` pure data/math (palettes, contrast, config text parse/format) and cover
   changes in `theme_tests.blood`; file/env persistence and the graphical selector live in
   `config.blood`. Pure host helpers (PNG CRC, key/mod mapping, GPU ABI struct sizes) are covered
   in `host_tests.blood`.
@@ -75,7 +75,7 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   `~/.local/bin/crimson` and a `crimson-config -> crimson` symlink there; never put symlinks in
   the project tree because the Blood package loader rejects them.
 - Theme contrast is a requirement, not decoration: body ink must stay far above WCAG AAA and every
-  palette's cursor/link/chromatic ANSI colours >= 4.5:1 against its ground (tested for all 8
+  palette's cursor/link/chromatic ANSI colors >= 4.5:1 against its ground (tested for all 16
   mode×scheme palettes). Running windows poll the config file every 250 ms and hot-reload the
   terminal palette; `--mode`/`--scheme` override it for one run. In-window changes apply instantly.
 - `exit`/PTY EOF closes the Crimson window automatically after presenting the final frame; do not
@@ -87,7 +87,7 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   Use `CRIMSON_TEST_HIDDEN=1` for any UI/PTY integration checks; never pull test windows into the
   live desktop session.
 - After `term.feed`/`resize`, always call `cr_drain_replies`: `pkg/vt` queues `vt.Event.Reply`
-  bytes for terminal queries (DA1, DSR, OSC colour, kitty keyboard, ...); dropping them makes fish
+  bytes for terminal queries (DA1, DSR, OSC color, kitty keyboard, ...); dropping them makes fish
   and bash hang at startup waiting for a terminal response.
 
 ## Host layout
@@ -98,7 +98,7 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   embedded (`CrCfgSession`, rendered centered in the current terminal grid) `crimson-config` /
   `crimson config` cell-grid UI, keyboard/mouse handlers, auto-save and headless `--screenshot`
   renderer; uses the same `NativeHost` GPU path as the terminal.
-- `theme.blood`: `CrMode`/`CrScheme`/`CrConfig`, 8 palettes (`theme_for`), WCAG luminance/contrast
+- `theme.blood`: `CrMode`/`CrScheme`/`CrConfig`, 16 palettes (`theme_for`), WCAG luminance/contrast
   helpers, config text parse/format, `CrRgb` packing/mixing, xterm-256 resolution.
 - `worker.blood`: background PTY reader; POSIX fd poll loop or Windows ConPTY output pipe loop;
   calls `HostWake.wake()` (SDL_PushEvent via a stateless shareable layer, safe from the worker thread).
