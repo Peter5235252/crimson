@@ -29,7 +29,7 @@ frame path.
 Default theme: **warm blush ink on a near-black ground** — readable `#F3E5E9` text on `#0E0A0B`
 (16.1:1, WCAG AAA), crimson accent `#F43F5E` for prompts/cursor/selection, and contrast-tuned ANSI
 colours. Eight palettes pair **Dark/Light** modes with four schemes (**Crimson, Rosewood, Ember,
-Ocean**) and are selected with the bundled graphical `crimson-config` selector.
+Ocean**) and are selected with the built-in graphical `crimson-config` alias.
 
 ![Crimson showcase rendered by the pure-Blood Vulkan host](docs/crimson-showcase.png)
 
@@ -152,7 +152,7 @@ Vulkan struct/constant mirror is checked in as Blood code.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-./build.sh                 # builds bin/crimson and the bundled bin/crimson-config
+./build.sh                 # builds bin/crimson; installs ~/.local/bin/crimson + crimson-config alias
 blood check && blood test && blood lint
 ```
 
@@ -161,16 +161,17 @@ Offscreen screenshots need no display server (only a Vulkan device/ICD).
 ## Run
 
 ```sh
-./bin/crimson                          # default shell, 100x30
-./bin/crimson --cmd "ls --color"       # run one command
-./bin/crimson --dir ~/code             # working directory
-./bin/crimson --demo                   # print the Crimson showcase first
-./bin/crimson --screenshot out.png     # GPU offscreen 2x PNG of the showcase
-./bin/crimson --screenshot out.png --cmd "sh demo.sh"   # run a command through a PTY and capture
-./bin/crimson config                   # graphical Dark/Light + colour scheme selector
-./bin/crimson-config                   # same command as a bundled executable
-./bin/crimson --mode light --scheme ocean              # one-off override of the saved theme
-./bin/crimson-config --screenshot out.png --mode light --scheme ocean
+./build.sh                             # also installs `crimson` and the `crimson-config` alias on PATH
+crimson                                # default shell, 100x30
+crimson --cmd "ls --color"             # run one command
+crimson --dir ~/code                   # working directory
+crimson --demo                         # print the Crimson showcase first
+crimson --screenshot out.png           # GPU offscreen 2x PNG of the showcase
+crimson --screenshot out.png --cmd "sh demo.sh"   # run a command through a PTY and capture
+crimson config                         # graphical Dark/Light + colour scheme selector
+crimson-config                         # built-in alias for `crimson config`
+crimson --mode light --scheme ocean    # one-off override of the saved theme
+crimson-config --screenshot out.png --mode light --scheme ocean
 ```
 
 ### Using it
@@ -210,7 +211,7 @@ palette decouples brand red accents from body ink and checks every palette's con
   eight palettes. Each palette defines foreground, ground, cursor, cursor text, selection, link and
   the 16 ANSI colours.
 
-`crimson-config` (also `crimson config`) opens a pure-Blood graphical selector rendered by the same
+`crimson-config` is a built-in alias for `crimson config` (installed as a symlink by `./build.sh`, or use a shell alias) and opens a pure-Blood graphical selector rendered by the same
 SDL2/FreeType/GPU host: mode cards, scheme cards, a live terminal preview with ANSI swatches and a
 contrast report. Click cards or use **←/→** to choose, **↑/↓** or **Tab** to switch rows, **R** to
 reset to Dark/Crimson, **Enter** to save and close, and **Esc** to close. Every change saves

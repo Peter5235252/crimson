@@ -6,7 +6,11 @@ cd "$(dirname "$0")"
 export PATH="$BLOOD_HOME/bin:$PATH"
 mkdir -p bin
 blood build "${1:-crimson.main}" -o bin/crimson
-# The same pure-Blood binary dispatches on argv[0]; this bundled command opens the
-# graphical theme selector (`crimson config` works too). A regular copy, not a symlink:
-# the Blood package loader rejects symlinks anywhere in the project tree.
-cp -f bin/crimson bin/crimson-config
+# Install the freshly built binary on PATH and expose `crimson-config` as an alias symlink.
+# The argv[0] dispatch lives inside Crimson itself; keep the project tree free of symlinks
+# because the Blood package loader rejects them.
+install_dir="${CRIMSON_INSTALL_DIR:-$HOME/.local/bin}"
+mkdir -p "$install_dir"
+cp -f bin/crimson "$install_dir/crimson"
+ln -sfn crimson "$install_dir/crimson-config"
+printf 'installed %s/crimson and %s/crimson-config -> crimson\n' "$install_dir" "$install_dir"
