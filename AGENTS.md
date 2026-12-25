@@ -13,14 +13,17 @@ SPIR-V data in `host_shaders.blood`; MSL/HLSL embedded as Blood strings and comp
 export PATH="$HOME/.blood/bin:$PATH"
 blood check
 blood test
-blood lint                         # ignore findings from .blood/pkgs/*; our files must be clean
+blood lint                         # ignore findings from external pkg caches; our files must be clean
 ./build.sh                         # blood build crimson.main -o bin/crimson
 ```
 
-Linux deps: clang, `sdl2`, a Vulkan driver + loader, `freetype2`. No zlib headers and no Vulkan
-headers are needed at build time (PNG deflate is `std.compress`, ABI mirrors live in
-`host_vk_types.blood` / `host_d12_types.blood`). Screenshots (offscreen Vulkan render, no window
-needed):
+Toolchain: `package.blood` pins `toolchain: "0.0.23"`; install/switch with
+`blood toolchain install 0.0.23` and `blood toolchain default 0.0.23`. Locked packages live in
+`~/.cache/blood/v1/pkgs` (`$BLOOD_PKG_CACHE`), workspace stores in `~/.cache/blood/v1/ws`;
+ignore stale repo-local `.blood/` directories. Linux deps: clang, `sdl2`, a Vulkan driver +
+loader, `freetype2`. No zlib headers and no Vulkan headers are needed at build time (PNG deflate
+is `std.compress`, ABI mirrors live in `host_vk_types.blood` / `host_d12_types.blood`).
+Screenshots (offscreen Vulkan render, no window needed):
 
 ```sh
 ./bin/crimson --screenshot /tmp/showcase.png
@@ -54,6 +57,9 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
 - POSIX-only `std.os.Libc.poll/read/write` calls in `main.blood`/`worker.blood` sit in target
   branches/helpers that early-return on Windows; Windows uses `pkg/pty`'s ConPTY API plus
   `PeekNamedPipe`/`ReadFile` in `worker.blood` (`WinPty` service in `host_ffi.blood`).
+  `pty.EnvPolicy.Overlay` is a struct variant since Blood 0.0.23 (`Overlay { set: ..., unset: ... }`).
+- C ABI records: borrowed `@repr(C)` structs cross as pointers, `move s: S` crosses by value
+  (e.g. Metal's `MTLClearColor`/`MTLRegion` `@indirect` wrappers use `move`).
 - Keep `theme.blood` pure data/maths and cover changes in `theme_tests.blood`; pure host helpers
   (PNG CRC, key/mod mapping, GPU ABI struct sizes) are covered in `host_tests.blood`.
 - After `term.feed`/`resize`, always call `cr_drain_replies`: `pkg/vt` queues `vt.Event.Reply`

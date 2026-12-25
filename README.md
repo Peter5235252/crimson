@@ -92,10 +92,11 @@ PTY master ──▶ worker.blood (cr_pty_reader) ──▶ unbounded channel �
 
 This is a new terminal written in a language that is itself new and early:
 
-- **Blood is pre-alpha.** Crimson pins Blood `0.0.19`, the language's first public pre-alpha
-  release (December 2026). Blood changes without backward compatibility before 1.0; Blood's own
-  repository notes known gaps in its ownership checker and unaudited cryptography/TLS. Expect
-  breaking 0.x changes and pin the toolchain.
+- **Blood is pre-alpha.** Crimson pins Blood `0.0.23` via `toolchain: "0.0.23"` in
+  `package.blood`, on top of the language's first public pre-alpha release `0.0.19` (December
+  2026). Blood changes without backward compatibility before 1.0; Blood's own repository notes
+  known gaps in its ownership checker and unaudited cryptography/TLS. Expect breaking 0.x
+  changes and pin the toolchain.
 - **Crimson is a newly written terminal in an already new language.** The Blood code sits on
   `pkg/vt` (emulation), `pkg/pty` (PTY) and a hand-written Blood host layer over SDL2/FreeType/
   libvulkan, not on a decade-hardened emulator or toolkit. Expect rough edges, missing
@@ -136,9 +137,12 @@ headers respectively.
 
 ## Build
 
-Linux prerequisites (Arch names): `clang`, `sdl2`, `vulkan-icd-loader` + a Vulkan driver,
-`freetype2`. No zlib development package and no Vulkan SDK/headers are needed: PNG deflate comes
-from Blood's `std.compress`, and the Vulkan struct/constant mirror is checked in as Blood code.
+The package pins Blood `0.0.23` (`toolchain` in `package.blood`); install it with
+`blood toolchain install 0.0.23` and select it with `blood toolchain default 0.0.23` (or install the
+v0.0.23 release archive into `~/.blood/toolchains/v0.0.23`). Linux prerequisites (Arch names):
+`clang`, `sdl2`, `vulkan-icd-loader` + a Vulkan driver, `freetype2`. No zlib development package
+and no Vulkan SDK/headers are needed: PNG deflate comes from Blood's `std.compress`, and the
+Vulkan struct/constant mirror is checked in as Blood code.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"

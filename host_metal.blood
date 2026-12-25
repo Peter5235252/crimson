@@ -71,10 +71,10 @@ pub shareable extern service Mac {
     @indirect fn send2(fp: u64, recv: u64, sel: u64, a: u64, b: u64) -> u64;
     @indirect fn send3(fp: u64, recv: u64, sel: u64, a: u64, b: u64, c: u64) -> u64;
     @indirect fn send4(fp: u64, recv: u64, sel: u64, a: u64, b: u64, c: u64, d: u64) -> u64;
-    @indirect fn send_clear(fp: u64, recv: u64, sel: u64, c: MtlClearColor) -> u64;
-    @indirect fn send_size(fp: u64, recv: u64, sel: u64, s: MtlCGSize) -> u64;
-    @indirect fn send_region(fp: u64, recv: u64, sel: u64, r: MtlRegion, level: u64, bytes: u64, row: u64) -> u64;
-    @indirect fn send_blit(fp: u64, recv: u64, sel: u64, tex: u64, slice: u64, level: u64, origin: MtlOrigin, size: MtlSize, buf: u64, off: u64, bpr: u64, bpi: u64) -> u64;
+    @indirect fn send_clear(fp: u64, recv: u64, sel: u64, move c: MtlClearColor) -> u64;
+    @indirect fn send_size(fp: u64, recv: u64, sel: u64, move s: MtlCGSize) -> u64;
+    @indirect fn send_region(fp: u64, recv: u64, sel: u64, move r: MtlRegion, level: u64, bytes: u64, row: u64) -> u64;
+    @indirect fn send_blit(fp: u64, recv: u64, sel: u64, tex: u64, slice: u64, level: u64, move origin: MtlOrigin, move size: MtlSize, buf: u64, off: u64, bpr: u64, bpi: u64) -> u64;
 }
 
 // Metal enum values (from Metal.framework headers).

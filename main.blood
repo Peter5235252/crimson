@@ -1,7 +1,7 @@
 /// Crimson — a GPU-accelerated, zero-GC terminal written in Blood (Anomaly's systems language).
 ///
-/// Rendering is a pure-Blood host layer (host.blood/host_vk.blood) over SDL2, FreeType and Vulkan on
-/// Linux; the Metal/D3D12 backends are pending Blood ports.
+/// Rendering is a pure-Blood host layer (host.blood/host_vk/host_metal/host_d3d12) over SDL2,
+/// FreeType and the platform GPU API (Vulkan on Linux, Metal on macOS, D3D12 on Windows).
 /// No WebGPU, no wgpu-native. Emulation is pkg/vt (pure-Blood VT500/xterm); PTY is pkg/pty.
 /// The default theme is crimson ink on pure black.
 namespace crimson
@@ -460,7 +460,7 @@ priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64) -> Option<pty.Pty> needs { 
     ].to_vec()
     let options: pty.SpawnOptions = pty.SpawnOptions {
         cwd,
-        env: pty.EnvPolicy.Overlay(move envs),
+        env: pty.EnvPolicy.Overlay { set: move envs },
         size: pty.WinSize.new(rows.to_u16(), cols.to_u16()),
         raw_win_args: .None,
     }

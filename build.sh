@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build Crimson (Blood app + native Vulkan/Metal/D3D12 host).
+# Build Crimson (pure-Blood app + host over SDL2/FreeType/Vulkan/Metal/D3D12).
 set -eu
 cd "$(dirname "$0")"
 : "${BLOOD_HOME:=$HOME/.blood}"
