@@ -23,6 +23,10 @@ priv const CFG_STATUS_INITIAL: u32 = 0u32
 priv const CFG_STATUS_SAVED: u32 = 1u32
 priv const CFG_STATUS_FAILED: u32 = 2u32
 
+/// Event bits returned by the embedded config session: close the overlay and/or apply a theme.
+pub const CR_CFG_ACT_CLOSE: u32 = 1u32
+pub const CR_CFG_ACT_CHANGED: u32 = 2u32
+
 // ---------------------------------------------------------------------------
 // Config path and persistence
 // ---------------------------------------------------------------------------
@@ -379,42 +383,46 @@ priv fn cr_cfg_focus_to_row(mut app: CrCfgApp, row: u64) {
     }
 }
 
-priv fn cr_cfg_save_current(mut app: CrCfgApp) needs { std.sys.Env, std.sys.Fs } {
+priv fn cr_cfg_save_current(mut app: CrCfgApp) needs { std.sys.Fs } {
     let cfg: CrConfig = CrConfig { mode: app.mode, scheme: app.scheme }
-    let ok: bool = cr_config_save(cfg)
+    let ok: bool = cr_config_save_to(app.path, cfg)
     app.status = if ok { CFG_STATUS_SAVED } else { CFG_STATUS_FAILED }
 }
 
-priv fn cr_cfg_move_choice(mut app: CrCfgApp, dir: i32) needs { std.sys.Env, std.sys.Fs } {
+priv fn cr_cfg_move_choice(mut app: CrCfgApp, dir: i32) -> bool needs { std.sys.Fs } {
     if app.focus_row == 0u64 {
         if dir < 0i32 {
             if app.mode is .Light {
                 app.mode = .Dark
                 app.focus_col = 0u64
                 cr_cfg_save_current(mut app)
+                return true
             }
         } else if app.mode is .Dark {
             app.mode = .Light
             app.focus_col = 1u64
             cr_cfg_save_current(mut app)
+            return true
         }
-        return
+        return false
     }
     let idx: u64 = cr_cfg_scheme_index(app.scheme)
     let next: u64 = if dir < 0i32 { if idx == 0u64 { 3u64 } else { idx - 1u64 } } else { (idx + 1u64) % 4u64 }
     app.scheme = cr_scheme_at(next)
     app.focus_col = next
     cr_cfg_save_current(mut app)
+    true
 }
 
-/// Returns false when Enter/Escape asks the interactive loop to close.
-priv fn cr_cfg_handle_key(mut app: CrCfgApp, code: u32, cp: u32, mods: u32) -> bool needs { std.sys.Env, std.sys.Fs } {
+/// Returns `CR_CFG_ACT_*` bits: close on Enter/Escape, changed when the saved palette changed.
+priv fn cr_cfg_handle_key(mut app: CrCfgApp, code: u32, cp: u32, mods: u32) -> u32 needs { std.sys.Fs } {
     let _ = mods
-    if code == 4u32 { return false }
+    if code == 4u32 { return CR_CFG_ACT_CLOSE }
     if code == 1u32 {
         cr_cfg_save_current(mut app)
-        return false
+        return CR_CFG_ACT_CLOSE
     }
+    let act: u32 = 0u32
     if code == 9u32 {
         if app.focus_row != 0u64 { cr_cfg_focus_to_row(mut app, 0u64) }
     } else if code == 10u32 {
@@ -422,19 +430,20 @@ priv fn cr_cfg_handle_key(mut app: CrCfgApp, code: u32, cp: u32, mods: u32) -> b
     } else if code == 2u32 {
         cr_cfg_focus_to_row(mut app, if app.focus_row == 0u64 { 1u64 } else { 0u64 })
     } else if code == 7u32 {
-        cr_cfg_move_choice(mut app, -1i32)
+        if cr_cfg_move_choice(mut app, -1i32) { act |= CR_CFG_ACT_CHANGED }
     } else if code == 8u32 {
-        cr_cfg_move_choice(mut app, 1i32)
+        if cr_cfg_move_choice(mut app, 1i32) { act |= CR_CFG_ACT_CHANGED }
     } else if code == 0u32 && (cp == 114u32 || cp == 82u32) {
         app.mode = .Dark
         app.scheme = .Crimson
         cr_cfg_focus_to_row(mut app, 0u64)
         cr_cfg_save_current(mut app)
+        act |= CR_CFG_ACT_CHANGED
     }
-    true
+    act
 }
 
-priv fn cr_cfg_handle_mouse(mut app: CrCfgApp, col: u64, row: u64) needs { std.sys.Env, std.sys.Fs } {
+priv fn cr_cfg_handle_mouse(mut app: CrCfgApp, col: u64, row: u64) -> bool needs { std.sys.Fs } {
     if row == 5u64 || row == 6u64 {
         if col >= 4u64 && col < 40u64 {
             app.focus_row = 0u64
@@ -442,6 +451,7 @@ priv fn cr_cfg_handle_mouse(mut app: CrCfgApp, col: u64, row: u64) needs { std.s
             if app.mode is .Light {
                 app.mode = .Dark
                 cr_cfg_save_current(mut app)
+                return true
             }
         } else if col >= 44u64 && col < 80u64 {
             app.focus_row = 0u64
@@ -449,9 +459,10 @@ priv fn cr_cfg_handle_mouse(mut app: CrCfgApp, col: u64, row: u64) needs { std.s
             if app.mode is .Dark {
                 app.mode = .Light
                 cr_cfg_save_current(mut app)
+                return true
             }
         }
-        return
+        return false
     }
     if row == 9u64 || row == 10u64 {
         if col >= 4u64 && col < 79u64 {
@@ -464,10 +475,12 @@ priv fn cr_cfg_handle_mouse(mut app: CrCfgApp, col: u64, row: u64) needs { std.s
                 if !(app.scheme == sc) {
                     app.scheme = sc
                     cr_cfg_save_current(mut app)
+                    return true
                 }
             }
         }
     }
+    false
 }
 
 // ---------------------------------------------------------------------------
@@ -614,7 +627,100 @@ priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64
     let status_line: str = std.text.concat(status_prefix, shown_path)
     let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 26u64, status_line, status_fg, p.base_bg, 0u32)
     let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 27u64, "  ←/→ choose  ↑/↓ row  Tab row  Enter save & close  R reset  Esc close", p.dim, p.base_bg, 0u32)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 28u64, "  Changes save automatically and apply to new Crimson windows.", p.dim, p.base_bg, 0u32)
+    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 28u64, "  Changes save automatically and apply live to Crimson windows.", p.dim, p.base_bg, 0u32)
+}
+
+// ---------------------------------------------------------------------------
+// Embedded session for the terminal's in-window configuration overlay
+// ---------------------------------------------------------------------------
+
+pub struct CrCfgSession {
+    priv app: CrCfgApp,
+}
+
+pub fn cr_cfg_session_new(cfg: CrConfig, path: str) -> CrCfgSession {
+    CrCfgSession { app: cr_cfg_app_new(cfg, path) }
+}
+
+pub fn cr_cfg_session_reset(mut s: CrCfgSession, cfg: CrConfig) {
+    s.app.mode = cfg.mode
+    s.app.scheme = cfg.scheme
+    s.app.focus_row = 0u64
+    s.app.focus_col = if cfg.mode is .Dark { 0u64 } else { 1u64 }
+    s.app.status = CFG_STATUS_INITIAL
+}
+
+pub fn cr_cfg_session_sync(mut s: CrCfgSession, cfg: CrConfig) {
+    if s.app.mode == cfg.mode && s.app.scheme == cfg.scheme { return }
+    s.app.mode = cfg.mode
+    s.app.scheme = cfg.scheme
+    if s.app.focus_row == 0u64 {
+        s.app.focus_col = if cfg.mode is .Dark { 0u64 } else { 1u64 }
+    } else {
+        s.app.focus_col = cr_cfg_scheme_index(cfg.scheme)
+    }
+}
+
+pub fn cr_cfg_session_config(s: CrCfgSession) -> CrConfig {
+    CrConfig { mode: s.app.mode, scheme: s.app.scheme }
+}
+
+pub fn cr_cfg_session_key(mut s: CrCfgSession, code: u32, cp: u32, mods: u32) -> u32 needs { std.sys.Fs } {
+    cr_cfg_handle_key(mut s.app, code, cp, mods)
+}
+
+pub fn cr_cfg_session_mouse(mut s: CrCfgSession, col: u64, row: u64, view_cols: u64, view_rows: u64) -> u32 needs { std.sys.Fs } {
+    let ox: u64 = if view_cols > CFG_COLS { (view_cols - CFG_COLS) / 2u64 } else { 0u64 }
+    let oy: u64 = if view_rows > CFG_ROWS { (view_rows - CFG_ROWS) / 2u64 } else { 0u64 }
+    if col < ox || row < oy { return 0u32 }
+    let lx: u64 = col - ox
+    let ly: u64 = row - oy
+    if lx >= CFG_COLS || ly >= CFG_ROWS { return 0u32 }
+    if cr_cfg_handle_mouse(mut s.app, lx, ly) { CR_CFG_ACT_CHANGED } else { 0u32 }
+}
+
+pub fn cr_cfg_session_cells_needed() -> u64 {
+    CFG_COLS * CFG_ROWS * 4u64
+}
+
+pub fn cr_cfg_session_backdrop(t: CrTheme) -> u32 {
+    t.bg.mix(t.fg, 0.025f32).pack()
+}
+
+/// Renders the fixed 84x29 selector centered into `dst` (the terminal's cell grid).
+/// `scratch` must hold at least `cr_cfg_session_cells_needed()` u32 words.
+pub fn cr_cfg_session_render(s: CrCfgSession, mut scratch: [u32], mut dst: [u32], cols: u64, rows: u64) {
+    let needed: u64 = CFG_COLS * CFG_ROWS * 4u64
+    if scratch.len() < needed || dst.len() < cols * rows * 4u64 { return }
+    cr_cfg_build_cells(s.app, mut scratch, CFG_COLS, CFG_ROWS)
+    let t: CrTheme = theme_for(s.app.mode, s.app.scheme)
+    let p: CrCfgPal = cr_cfg_pal(t)
+    let total: u64 = cols * rows
+    let i: u64 = 0u64
+    while i < total {
+        let base: u64 = i * 4u64
+        dst[base] = 0u32
+        dst[base + 1u64] = p.base_fg.pack()
+        dst[base + 2u64] = p.base_bg.pack()
+        dst[base + 3u64] = 0u32
+        i += 1u64
+    }
+    let ox: u64 = if cols > CFG_COLS { (cols - CFG_COLS) / 2u64 } else { 0u64 }
+    let oy: u64 = if rows > CFG_ROWS { (rows - CFG_ROWS) / 2u64 } else { 0u64 }
+    let ly: u64 = 0u64
+    while ly < CFG_ROWS && oy + ly < rows {
+        let lx: u64 = 0u64
+        while lx < CFG_COLS && ox + lx < cols {
+            let src: u64 = (ly * CFG_COLS + lx) * 4u64
+            let d: u64 = ((oy + ly) * cols + (ox + lx)) * 4u64
+            dst[d] = scratch[src]
+            dst[d + 1u64] = scratch[src + 1u64]
+            dst[d + 2u64] = scratch[src + 2u64]
+            dst[d + 3u64] = scratch[src + 3u64]
+            lx += 1u64
+        }
+        ly += 1u64
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -622,7 +728,7 @@ priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64
 // ---------------------------------------------------------------------------
 
 priv fn cr_cfg_run_interactive(initial: CrConfig, path: str) -> u8
-    needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, std.sys.Stdio }
 {
     let host: NativeHost = NativeHost.new()
     let mbuf: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
@@ -672,7 +778,8 @@ priv fn cr_cfg_run_interactive(initial: CrConfig, path: str) -> u8
                 break
             }
             if ek == CFG_EV_KEYDOWN {
-                if !cr_cfg_handle_key(mut app, ea, eb, ec) {
+                let act: u32 = cr_cfg_handle_key(mut app, ea, eb, ec)
+                if (act & CR_CFG_ACT_CLOSE) != 0u32 {
                     open = false
                     break
                 }
@@ -680,7 +787,7 @@ priv fn cr_cfg_run_interactive(initial: CrConfig, path: str) -> u8
             } else if ek == CFG_EV_MOUSEDOWN && ec == 1u32 {
                 let col: u64 = if ea <= CFG_PAD_X { 0u64 } else { ((ea - CFG_PAD_X) / cw).to_u64() }
                 let row: u64 = if eb <= CFG_PAD_Y { 0u64 } else { ((eb - CFG_PAD_Y) / ch).to_u64() }
-                cr_cfg_handle_mouse(mut app, col, row)
+                let _ = cr_cfg_handle_mouse(mut app, col, row)
                 dirty = true
             }
         }

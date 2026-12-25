@@ -5,8 +5,9 @@
 namespace crimson
 
 const HOST_ATLAS_W: u32 = 2048u32
-const HOST_ATLAS_H: u32 = 2048u32
-const HOST_CACHE_CAP: u32 = 32768u32
+const HOST_ATLAS_H: u32 = 1024u32
+const HOST_CACHE_CAP: u32 = 8192u32
+const HOST_CACHE_MASK: u64 = 8191u64
 
 // Host event kinds (same wire values as the main loop's CR_EV_* words).
 const HEV_QUIT: u32 = 1u32
@@ -64,8 +65,8 @@ pub struct CrVertex {
     pub color: u32 = 0u32,
 }
 
-const WHITE_U: f32 = 0.5f32 / 2048.0f32
-const WHITE_V: f32 = 0.5f32 / 2048.0f32
+const WHITE_U: f32 = 0.5f32 / HOST_ATLAS_W.to_f32()
+const WHITE_V: f32 = 0.5f32 / HOST_ATLAS_H.to_f32()
 
 pub struct NativeHost {
     pub win: u64 = 0u64,
@@ -208,8 +209,8 @@ priv fn atlas_reset(mut s: NativeHost) needs { Crt, std.Unsafe } {
     let _ = Crt.memset(s.atlas, 0i32, HOST_ATLAS_W.to_u64() * HOST_ATLAS_H.to_u64())
     raw_put_u8(s.atlas, 255u8)
     raw_put_u8(s.atlas + 1u64, 255u8)
-    raw_put_u8(s.atlas + 2048u64, 255u8)
-    raw_put_u8(s.atlas + 2049u64, 255u8)
+    raw_put_u8(s.atlas + HOST_ATLAS_W.to_u64(), 255u8)
+    raw_put_u8(s.atlas + HOST_ATLAS_W.to_u64() + 1u64, 255u8)
     s.atlas_x = 2i32
     s.atlas_y = 0i32
     s.atlas_shelf = 2i32
@@ -219,14 +220,14 @@ priv fn atlas_reset(mut s: NativeHost) needs { Crt, std.Unsafe } {
 
 priv fn cache_find(s: NativeHost, key: u32) -> u64 needs { std.Unsafe } {
     let stride: u64 = glyph_stride()
-    let i: u64 = (key.to_u64() * 2654435761u64) & 32767u64
+    let i: u64 = (key.to_u64() * 2654435761u64) & HOST_CACHE_MASK
     let probe: u64 = 0u64
-    while probe < 32768u64 {
+    while probe < HOST_CACHE_CAP.to_u64() {
         let addr: u64 = s.cache + i * stride
         let g: CrGlyph = glyph_at(addr)
         if g.key == key { return addr }
         if g.key == 0u32 { return addr }
-        i = (i + 1u64) & 32767u64
+        i = (i + 1u64) & HOST_CACHE_MASK
         probe += 1u64
     }
     0u64
@@ -578,10 +579,10 @@ pub fn NativeHost.render(mut s: NativeHost, cells: [u32], cols: u64, rows: u64, 
                     if g.w > 0u32 && g.h > 0u32 {
                         let gx: f32 = cx + g.left.to_f32() + (if (flags & CR_F_WIDE) != 0u32 { ((2u32 * cw).to_i32() - g.adv).to_f32() * 0.5f32 } else { 0.0f32 })
                         let gy: f32 = ry + s.baseline.to_f32() - g.top.to_f32()
-                        let u0: f32 = g.ax.to_f32() / 2048.0f32
-                        let v0: f32 = g.ay.to_f32() / 2048.0f32
-                        let u1: f32 = (g.ax + g.w.to_i32()).to_f32() / 2048.0f32
-                        let v1: f32 = (g.ay + g.h.to_i32()).to_f32() / 2048.0f32
+                        let u0: f32 = g.ax.to_f32() / HOST_ATLAS_W.to_f32()
+                        let v0: f32 = g.ay.to_f32() / HOST_ATLAS_H.to_f32()
+                        let u1: f32 = (g.ax + g.w.to_i32()).to_f32() / HOST_ATLAS_W.to_f32()
+                        let v1: f32 = (g.ay + g.h.to_i32()).to_f32() / HOST_ATLAS_H.to_f32()
                         emit_quad(mut s, gx, gy, gx + g.w.to_f32(), gy + g.h.to_f32(), u0, v0, u1, v1, col_rgba(fg, 255u32))
                     }
                 }

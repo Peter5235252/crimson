@@ -171,3 +171,77 @@ test "config directory extraction handles root, nested, bare and Windows paths" 
     assert cr_config_dir_of("/config") == "/"
     assert cr_config_dir_of("C:\\Users\\u\\config") == "C:\\Users\\u"
 }
+
+test "command buffer recognizes crimson-config and crimson config only" {
+    let b: [u8; 32] = [0u8; 32]
+    let a: str = "crimson-config"
+    let i: u64 = 0u64
+    while i < a.len() {
+        b[i] = a.byte(i)
+        i += 1u64
+    }
+    assert cr_cmd_match(b, a.len(), false)
+    assert !cr_cmd_match(b, a.len() - 1u64, false)
+    assert !cr_cmd_match(b, a.len(), true)
+    assert !cr_cmd_match(b, 33u64, false)
+    let c: [u8; 32] = [0u8; 32]
+    let spaced: str = "  crimson config  "
+    let j: u64 = 0u64
+    while j < spaced.len() {
+        c[j] = spaced.byte(j)
+        j += 1u64
+    }
+    assert cr_cmd_match(c, spaced.len(), false)
+    assert !cr_cmd_match(b, 0u64, false)
+}
+
+test "embedded config overlay renders centered into a terminal-sized grid" {
+    let sess = cr_cfg_session_new(CrConfig { mode: .Light, scheme: .Ocean }, "")
+    let scratch: Vec<u32> = Vec.filled<u32>(cr_cfg_session_cells_needed(), 0u32)
+    let dst: Vec<u32> = Vec.filled<u32>(100u64 * 30u64 * 4u64, 0u32)
+    let scv: [u32] = scratch.items.slice_mut(0u64, cr_cfg_session_cells_needed())
+    let dv: [u32] = dst.items.slice_mut(0u64, 100u64 * 30u64 * 4u64)
+    cr_cfg_session_render(sess, mut scv, mut dv, 100u64, 30u64)
+    let outside_bg: u32 = dv[2u64]
+    // 100 cols wide -> 84-col overlay starts at col 8; row 5 col 12 is inside a card.
+    let inside_bg: u32 = dv[(5u64 * 100u64 + 12u64) * 4u64 + 2u64]
+    let right_bg: u32 = dv[(10u64 * 100u64 + 95u64) * 4u64 + 2u64]
+    assert outside_bg != inside_bg
+    assert outside_bg == right_bg
+    assert dv.len() == 100u64 * 30u64 * 4u64
+}
+
+test "config session keyboard and mouse save immediately and Enter closes" {
+    provide { std.sys.MemFs } {
+        let sess = cr_cfg_session_new(CrConfig {}, "/cfg/config")
+        let act1: u32 = cr_cfg_session_key(mut sess, 8u32, 0u32, 0u32)
+        assert (act1 & CR_CFG_ACT_CHANGED) != 0u32
+        assert cr_cfg_session_config(sess).mode == .Light
+        let saved: Option<str> = try {
+            .Some(std.sys.Fs.read_text("/cfg/config")?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+        }
+        assert saved == .Some("mode=light\nscheme=crimson\n")
+        let act2: u32 = cr_cfg_session_key(mut sess, 10u32, 0u32, 0u32)
+        assert act2 == 0u32
+        let act3: u32 = cr_cfg_session_key(mut sess, 8u32, 0u32, 0u32)
+        assert (act3 & CR_CFG_ACT_CHANGED) != 0u32
+        let cfg_now: CrConfig = cr_cfg_session_config(sess)
+        assert cfg_now.mode == .Light && cfg_now.scheme == .Rosewood
+        let act4: u32 = cr_cfg_session_key(mut sess, 1u32, 0u32, 0u32)
+        assert (act4 & CR_CFG_ACT_CLOSE) != 0u32
+        // 100 cols -> 84-col overlay origin x=8; Ocean card starts at local x=61.
+        let sess2 = cr_cfg_session_new(CrConfig {}, "/cfg/config2")
+        let actm: u32 = cr_cfg_session_mouse(mut sess2, 8u64 + 61u64 + 2u64, 9u64, 100u64, 30u64)
+        assert (actm & CR_CFG_ACT_CHANGED) != 0u32
+        assert cr_cfg_session_config(sess2).scheme == .Ocean
+        let actr: u32 = cr_cfg_session_key(mut sess2, 0u32, 114u32, 0u32)
+        assert (actr & CR_CFG_ACT_CHANGED) != 0u32
+        let reset_cfg: CrConfig = cr_cfg_session_config(sess2)
+        assert reset_cfg.mode == .Dark && reset_cfg.scheme == .Crimson
+        let actesc: u32 = cr_cfg_session_key(mut sess2, 4u32, 0u32, 0u32)
+        assert (actesc & CR_CFG_ACT_CLOSE) != 0u32
+    }
+}

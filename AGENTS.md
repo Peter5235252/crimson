@@ -32,6 +32,9 @@ CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, fr
 ./bin/crimson config --screenshot /tmp/config.png --mode light --scheme ocean
 CRIMSON_CONFIG=/tmp/cfg ./bin/crimson config      # interactive selector; saves on change
 # after ./build.sh: crimson-config (alias) and crimson config work from anywhere on PATH
+# headless hidden-window checks (no visible window):
+CRIMSON_TEST_HIDDEN=1 timeout 6 ./bin/crimson --cmd 'sleep 0.3; exit'   # exits 0, no visible window
+CRIMSON_TEST_HIDDEN=1 CRIMSON_CONFIG=/tmp/cfg ./bin/crimson --cmd 'sleep 2; exit'  # edit /tmp/cfg mid-run -> hot reload
 ```
 
 Cross-target lowering checks (no SDK needed; catches syntax/codegen drift in the macOS/Windows
@@ -73,8 +76,16 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   the project tree because the Blood package loader rejects them.
 - Theme contrast is a requirement, not decoration: body ink must stay far above WCAG AAA and every
   palette's cursor/link/chromatic ANSI colours >= 4.5:1 against its ground (tested for all 8
-  mode×scheme palettes). Existing windows load the saved config at startup; `--mode`/`--scheme`
-  override it for one run.
+  mode×scheme palettes). Running windows poll the config file every 250 ms and hot-reload the
+  terminal palette; `--mode`/`--scheme` override it for one run. In-window changes apply instantly.
+- `exit`/PTY EOF closes the Crimson window automatically after presenting the final frame; do not
+  reintroduce an "press Enter to close" wait. Typing `crimson-config`/`crimson config` in the
+  terminal is intercepted by the command buffer and opens the embedded config overlay in the same
+  window (no new process/window).
+- Memory/perf invariants: scrollback is 2,000 lines, glyph atlas 2048x1024, glyph cache 8,192
+  entries, PTY batch initial buffer 4 KiB. Keep the config overlay and hot-reload allocation-light.
+  Use `CRIMSON_TEST_HIDDEN=1` for any UI/PTY integration checks; never pull test windows into the
+  live desktop session.
 - After `term.feed`/`resize`, always call `cr_drain_replies`: `pkg/vt` queues `vt.Event.Reply`
   bytes for terminal queries (DA1, DSR, OSC colour, kitty keyboard, ...); dropping them makes fish
   and bash hang at startup waiting for a terminal response.
@@ -83,10 +94,10 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
 
 - `main.blood`: CLI, cell-grid builder (`cr_build_cells` → 4 u32 words per cell), input, frames.
   Talks to `NativeHost` (`host.blood`) and `HostWake` (`HostWakeLive` layer).
-- `config.blood`: config path/load/save (`CRIMSON_CONFIG` → XDG → HOME/profile), `crimson-config`
-  / `crimson config` graphical selector (cell-grid cards, live preview, keyboard/mouse input,
-  auto-save) and its headless `--screenshot` renderer; uses the same `NativeHost` GPU path as the
-  terminal.
+- `config.blood`: config path/load/save (`CRIMSON_CONFIG` → XDG → HOME/profile), standalone and
+  embedded (`CrCfgSession`, rendered centered in the current terminal grid) `crimson-config` /
+  `crimson config` cell-grid UI, keyboard/mouse handlers, auto-save and headless `--screenshot`
+  renderer; uses the same `NativeHost` GPU path as the terminal.
 - `theme.blood`: `CrMode`/`CrScheme`/`CrConfig`, 8 palettes (`theme_for`), WCAG luminance/contrast
   helpers, config text parse/format, `CrRgb` packing/mixing, xterm-256 resolution.
 - `worker.blood`: background PTY reader; POSIX fd poll loop or Windows ConPTY output pipe loop;

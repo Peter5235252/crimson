@@ -79,7 +79,7 @@ priv fn cr_pty_reader_posix(
         if ready == 0i32 {
             continue
         }
-        let out: Vec<u8> = Vec.with_capacity<u8>(cr_READ_CHUNK)
+        let out: Vec<u8> = Vec.with_capacity<u8>(4096u64)
         let eof = false
         let again = true
         while again {

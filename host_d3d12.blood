@@ -20,7 +20,8 @@ float4 PSMain(PSIn i) : SV_Target {
 "
 
 const D12_NUM_RT: u64 = 2u64
-const D12_ATLAS_DIM: u32 = 2048u32
+const D12_ATLAS_W: u32 = 2048u32
+const D12_ATLAS_H: u32 = 1024u32
 
 // IUnknown and interface vtable indices (from the Direct3D 12 / DXGI headers).
 priv const VT_QI: u64 = 0u64
@@ -580,7 +581,7 @@ pub fn HostD3d12.init(mut s: HostD3d12, win: u64, want_w: u32, want_h: u32) -> b
     }
 
     let atlas_tex: u64 = 0u64
-    if !d12_make_texture(mut s, D12_ATLAS_DIM, D12_ATLAS_DIM, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, mut atlas_tex) { s.note = "atlas texture failed"; return false }
+    if !d12_make_texture(mut s, D12_ATLAS_W, D12_ATLAS_H, DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, mut atlas_tex) { s.note = "atlas texture failed"; return false }
     s.atlas = atlas_tex
     let srv_hd: D3D12_DESCRIPTOR_HEAP_DESC = D3D12_DESCRIPTOR_HEAP_DESC {
         Type: D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -625,7 +626,7 @@ pub fn HostD3d12.init(mut s: HostD3d12, win: u64, want_w: u32, want_h: u32) -> b
 
 pub fn HostD3d12.upload_atlas(mut s: HostD3d12, r8_addr: u64, w: u32, h: u32) -> bool
     needs { D12, Crt, std.Unsafe } {
-    if !s.ready || s.dev == 0u64 || s.atlas == 0u64 || r8_addr == 0u64 || w != D12_ATLAS_DIM || h != D12_ATLAS_DIM { return false }
+    if !s.ready || s.dev == 0u64 || s.atlas == 0u64 || r8_addr == 0u64 || w != D12_ATLAS_W || h != D12_ATLAS_H { return false }
     d12_wait(mut s)
     let bytes: u64 = w.to_u64() * h.to_u64()
     let staging: u64 = 0u64
@@ -656,10 +657,10 @@ pub fn HostD3d12.upload_atlas(mut s: HostD3d12, r8_addr: u64, w: u32, h: u32) ->
                 Offset: 0u64,
                 Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
                     Format: DXGI_FORMAT_R8_UNORM,
-                    Width: D12_ATLAS_DIM,
-                    Height: D12_ATLAS_DIM,
+                    Width: D12_ATLAS_W,
+                    Height: D12_ATLAS_H,
                     Depth: 1u32,
-                    RowPitch: D12_ATLAS_DIM,
+                    RowPitch: D12_ATLAS_W,
                 },
             },
         },

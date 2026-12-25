@@ -226,7 +226,7 @@ pub fn HostMetal.init(mut s: HostMetal, win: u64, want_w: u32, want_h: u32) -> b
     if s.sampler == 0u64 { s.note = "sampler failed"; return false }
 
     let td_cls: u64 = mac_cls(c"MTLTextureDescriptor")
-    let td: u64 = m4(s, td_cls, c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:", MTL_PIXEL_R8_UNORM, 2048u64, 2048u64, 0u64)
+    let td: u64 = m4(s, td_cls, c"texture2DDescriptorWithPixelFormat:width:height:mipmapped:", MTL_PIXEL_R8_UNORM, HOST_ATLAS_W.to_u64(), HOST_ATLAS_H.to_u64(), 0u64)
     m1(s, td, c"setUsage:", MTL_USAGE_SHADER_READ)
     m1(s, td, c"setStorageMode:", MTL_STORAGE_SHARED)
     s.atlas = m1(s, s.dev, c"newTextureWithDescriptor:", td)

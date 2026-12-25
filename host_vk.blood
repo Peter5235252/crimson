@@ -89,7 +89,7 @@ pub struct PushVec2 {
 }
 
 pub const CR_ATLAS_W: u32 = 2048u32
-pub const CR_ATLAS_H: u32 = 2048u32
+pub const CR_ATLAS_H: u32 = 1024u32
 pub const CR_VB_START: u32 = 65536u32
 
 pub const CR_SWAPCHAIN_NAME: std.ffi.CStr = c"VK_KHR_swapchain"
