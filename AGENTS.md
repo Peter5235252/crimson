@@ -104,7 +104,11 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   `CRIMSON_NO_SESSION=1`, `CRIMSON_TEST_FULLSCREEN_MS=...`.
 - `crimson-config` is confined to Crimson: typing it in a Crimson terminal opens the embedded
   selector; `cr_run_config` refuses any interactive invocation outside Crimson (exit 2).
-  `--screenshot` is the sole headless dev/test path. The embedded selector has two pages
+  Crimson exports `CRIMSON_CONTROL_FILE` to its child shells; if `crimson-config` is executed as a
+  subprocess inside Crimson (for example after Tab completion or a shell alias), it writes that
+  request file and returns 0, and the running Crimson loop opens the embedded overlay. Other
+  terminals lack the env var and still get exit 2. `--screenshot` is the sole headless dev/test
+  path. The embedded selector has two pages
   (Tab switches): Appearance (mode/schemes/preview) and Terminal (shell Auto/Bash/Zsh/Fish/Sh,
   cursor blink, scrollback 500/1000/2000/5000, base window 80x24/100x30/120x34). Config must
   affect only Crimson: `cr_resolve_shell` chooses the shell for Crimson-spawned tabs and sets

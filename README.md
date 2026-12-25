@@ -260,7 +260,9 @@ palette decouples brand red accents from body ink and checks every palette's con
 or use a shell alias), **confined to Crimson**: typing `crimson-config` in a Crimson terminal
 switches the existing window to the pure-Blood selector (rendered by the same SDL2/FreeType/GPU
 host, centered over the current grid and with the window title temporarily switched to Crimson
-Config). Invoking `crimson-config` from any other terminal is refused with a clear message; it
+Config). Direct typing is intercepted before the shell; if it runs as a child process inside
+Crimson (e.g., after Tab completion), it signals the existing Crimson window through a private
+request file. Invoking `crimson-config` from any other terminal is refused with a clear message; it
 never opens a standalone selector window. `--screenshot <png>` remains as a headless
 development/testing renderer. The embedded selector has mode cards, scheme cards, a live terminal
 preview with ANSI swatches and a contrast report. Click cards or use **←/→** to choose, **↑/↓** or

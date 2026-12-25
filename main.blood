@@ -680,6 +680,33 @@ priv fn cr_pty_write_posix(mut p: pty.Pty, fd: i32, bytes: [u8]) needs { pty.Pty
     }
 }
 
+priv fn cr_control_path() -> str needs { std.sys.Process, std.sys.Env } {
+    let base: str = match std.sys.Env.var("XDG_RUNTIME_DIR") {
+        .Some(v) => if v.trim().len() > 0u64 { v.clone() } else { "/tmp" },
+        .None => "/tmp",
+    }
+    let name: str = std.text.with_capacity(40u64)
+    name.push("crimson-config-")
+    std.text.push_u64(mut name, std.sys.Process.pid().to_u64())
+    std.path.join(base, name)
+}
+
+priv fn cr_control_take(path: str) -> bool needs { std.sys.Fs } {
+    let exists: bool = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !exists { return false }
+    let _ = try {
+        std.sys.Fs.remove_tree(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    true
+}
+
 priv fn cr_path_exists(path: str) -> bool needs { std.sys.Fs } {
     let ok: bool = try {
         std.sys.Fs.exists(path)?
@@ -700,12 +727,14 @@ priv fn cr_resolve_shell(shell: CrShell) -> str needs { std.sys.Env, std.sys.Fs 
     }
 }
 
-priv fn cr_spawn_at(cwd: str, command: Option<str>, rows: u64, cols: u64, shell_choice: CrShell) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.os.Libc } {
+priv fn cr_spawn_at(cwd: str, command: Option<str>, rows: u64, cols: u64, shell_choice: CrShell) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } {
     let shell: str = cr_resolve_shell(shell_choice)
+    let ctrl: str = cr_control_path()
     let envs: Vec<(str, str)> = [
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
         ("SHELL", shell.clone()),
+        ("CRIMSON_CONTROL_FILE", ctrl),
     ].to_vec()
     let options: pty.SpawnOptions = pty.SpawnOptions {
         cwd: cwd.clone(),
@@ -746,7 +775,7 @@ priv fn cr_spawn_at(cwd: str, command: Option<str>, rows: u64, cols: u64, shell_
     }
 }
 
-priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64, shell_choice: CrShell) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.os.Libc } {
+priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64, shell_choice: CrShell) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } {
     let cwd: str = match args.dir {
         .Some(d) => d.clone(),
         .None => "",
@@ -1632,7 +1661,7 @@ priv fn cr_app_sync_tab_bar(mut app: CrApp) needs { pty.PtySys, std.os.Libc } {
 }
 
 priv fn cr_app_add_tab(mut app: CrApp, cmd_sink: std.sync.Sink<Vec<u8>>, cwd: str, activate: bool) -> bool
-    needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.os.Libc } {
+    needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.sys.Process, std.os.Libc } {
     if app.tabs.len() >= CR_MAX_TABS { return false }
     let rows: u64 = app.rows
     let cols: u64 = app.cols
@@ -1706,7 +1735,7 @@ priv fn cr_capture_init(mut host: NativeHost, font_px: u32, mut metrics: [u32]) 
 }
 
 priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
-    needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, pty.PtySys, std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio }
 {
     let host: NativeHost = NativeHost.new()
     let cfg: CrConfig = cr_effective_config(args)
@@ -1963,6 +1992,8 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         }
     }
 
+    let control_path: str = cr_control_path()
+    let _ = cr_control_take(control_path)
     let cfg_override: bool = args.mode is .Some(_) || args.scheme is .Some(_)
     let active_cfg: CrConfig = cfg
     let config_path: str = match cr_config_path() {
@@ -2009,6 +2040,16 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 
             while open {
                 let now: u64 = std.sys.Clock.now()
+                if !config_open && cr_control_take(control_path) {
+                    config_open = true
+                    cr_cfg_session_reset(mut config_ui, active_cfg)
+                    host.set_title(std.bytes.of_str("Crimson Config"))
+                    app.tabs[app.active].sel.active = false
+                    app.tabs[app.active].dragging = false
+                    app.dirty = true
+                    input_dirty = true
+                    if trace_on { cr_trace("config overlay opened by CRIMSON_CONTROL_FILE") }
+                }
                 if exit_test_ms > 0u64 && now >= t_boot + exit_test_ms * 1_000_000u64 {
                     if session_enabled { let _ = cr_session_save_app(app) }
                     open = false
@@ -2428,6 +2469,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     std.sync.Channel.release<Vec<u8>>(move cmd_ch)
     std.sync.Shared.release_atomic<u32>(move stop)
     std.sync.Shared.release_atomic<u32>(move wake_pending)
+    let _ = cr_control_take(control_path)
     let _ = host.close()
     0u8
 }
