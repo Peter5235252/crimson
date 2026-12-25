@@ -86,10 +86,22 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   reintroduce an "press Enter to close" wait. Typing `crimson-config`/`crimson config` in the
   terminal is intercepted by the command buffer and opens the embedded config overlay in the same
   window (no new process/window).
-- Memory/perf invariants: scrollback is 2,000 lines, glyph atlas 2048x1024, glyph cache 8,192
-  entries, PTY batch initial buffer 4 KiB. Keep the config overlay and hot-reload allocation-light.
-  Use `CRIMSON_TEST_HIDDEN=1` for any UI/PTY integration checks; never pull test windows into the
-  live desktop session.
+- Memory/perf invariants: scrollback is 2,000 lines, glyph atlas 2048x512, glyph cache 4,096
+  entries, PTY batch initial buffer 4 KiB, shared single PTY worker for up to 8 tabs, 150 ms
+  worker poll timeout, 500 ms config poll, cold scrollback compression + `std.mem.trim_heap` on a
+  5 s maintenance tick. Keep the config overlay/hot-reload allocation-light. Use
+  `CRIMSON_TEST_HIDDEN=1` for any UI/PTY integration checks; never pull test windows into the live
+  desktop session. Headless hooks: `CRIMSON_TEST_EXIT_MS` (quit after N ms), `CRIMSON_SESSION`,
+  `CRIMSON_NO_SESSION=1`, `CRIMSON_TEST_FULLSCREEN_MS=...`.
+- `crimson-config` is confined to Crimson: typing it in a Crimson terminal opens the embedded
+  selector; `cr_run_config` refuses any interactive invocation outside Crimson (exit 2).
+  `--screenshot` is the sole headless dev/test path.
+- Tabs/session/search/hyperlinks: tabs live in `CrTab` inside `CrApp` (`active` index, tab bar row
+  0, search per tab). Keep one shared worker and tag chunks with a 4-byte tab id; worker commands
+  are 17 bytes (kind, tab, fd, win). Session restore only runs for plain shell sessions (skipped
+  for `--cmd`, `--dir`, `CRIMSON_NO_SESSION`); cwd comes from OSC 7 via `cr_clean_cwd`. Search is
+  bounded to 2,048 matches. Hyperlinks: Ctrl+Click checks OSC 8 via `hyperlink_at` then plain
+  URLs in `row_text`; mouse button events carry modifier bits at `base+5`.
 - After `term.feed`/`resize`, always call `cr_drain_replies`: `pkg/vt` queues `vt.Event.Reply`
   bytes for terminal queries (DA1, DSR, OSC color, kitty keyboard, ...); dropping them makes fish
   and bash hang at startup waiting for a terminal response.
@@ -98,14 +110,17 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
 
 - `main.blood`: CLI, cell-grid builder (`cr_build_cells` → 4 u32 words per cell), input, frames.
   Talks to `NativeHost` (`host.blood`) and `HostWake` (`HostWakeLive` layer).
-- `config.blood`: config path/load/save (`CRIMSON_CONFIG` → XDG → HOME/profile), standalone and
-  embedded (`CrCfgSession`, rendered centered in the current terminal grid) `crimson-config` /
+- `config.blood`: config path/load/save (`CRIMSON_CONFIG` → XDG → HOME/profile), embedded
+  (`CrCfgSession`, rendered centered in the current terminal grid) `crimson-config` /
   `crimson config` cell-grid UI, keyboard/mouse handlers, auto-save and headless `--screenshot`
-  renderer; uses the same `NativeHost` GPU path as the terminal.
+  renderer. Interactive invocation outside Crimson is refused.
+- `session.blood`: `CrSession` tab cwd/active-index file (`CRIMSON_SESSION` →
+  XDG_STATE_HOME/HOME `.local/state/crimson/session`), parse/serialize/load/save.
 - `theme.blood`: `CrMode`/`CrScheme`/`CrConfig`, 16 palettes (`theme_for`), WCAG luminance/contrast
   helpers, config text parse/format, `CrRgb` packing/mixing, xterm-256 resolution.
-- `worker.blood`: background PTY reader; POSIX fd poll loop or Windows ConPTY output pipe loop;
-  calls `HostWake.wake()` (SDL_PushEvent via a stateless shareable layer, safe from the worker thread).
+- `worker.blood`: one shared background PTY worker for up to 8 tabs; POSIX `poll(2)` over all
+  fds or Windows ConPTY handle loop; tagged chunks + 17-byte add/remove commands; calls
+  `HostWake.wake()` (SDL_PushEvent via a stateless shareable layer, safe from the worker thread).
 - `host_ffi.blood`: extern services `Crt`, `Sdl`, `Ft`, `WinPty`, SDL/FreeType constants and
   FreeType LP64 offsets, raw-memory helpers (`raw_alloc`, `raw_copy`, `raw_u64`, ...).
 - `host.blood`: `NativeHost` — SDL2 window/events/clipboard, FreeType atlas + glyph cache, vertex

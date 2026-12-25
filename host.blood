@@ -5,9 +5,9 @@
 namespace crimson
 
 const HOST_ATLAS_W: u32 = 2048u32
-const HOST_ATLAS_H: u32 = 1024u32
-const HOST_CACHE_CAP: u32 = 8192u32
-const HOST_CACHE_MASK: u64 = 8191u64
+const HOST_ATLAS_H: u32 = 512u32
+const HOST_CACHE_CAP: u32 = 4096u32
+const HOST_CACHE_MASK: u64 = 4095u64
 
 // Host event kinds (same wire values as the main loop's CR_EV_* words).
 const HEV_QUIT: u32 = 1u32
@@ -826,7 +826,11 @@ priv fn convert_event(s: NativeHost, ev: SdlEvent, mut out: [u32], cap: u64, n0:
         let x: u32 = ev.w[3]
         let y: u32 = ev.w[4]
         if kind == SDL_MOUSEBUTTONDOWN {
-            return ev_put(mut out, cap, n, HEV_MOUSEDOWN, x, y, button, clicks)
+            let n2: u64 = ev_put(mut out, cap, n, HEV_MOUSEDOWN, x, y, button, clicks)
+            if n2 > n {
+                out[n * 10u64 + 5u64] = host_mod_bits(Sdl.SDL_GetModState())
+            }
+            return n2
         }
         return ev_put(mut out, cap, n, HEV_MOUSEUP, x, y, button, 0u32)
     }

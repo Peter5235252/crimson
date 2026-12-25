@@ -9,13 +9,6 @@ priv const CFG_ROWS: u64 = 29u64
 priv const CFG_FONT_PX: u32 = 17u32
 priv const CFG_PAD_X: u32 = 10u32
 priv const CFG_PAD_Y: u32 = 8u32
-priv const CFG_EVENT_SLOTS: u64 = 64u64
-priv const CFG_EVENT_WORDS: u64 = 10u64
-
-priv const CFG_EV_QUIT: u32 = 1u32
-priv const CFG_EV_KEYDOWN: u32 = 3u32
-priv const CFG_EV_MOUSEDOWN: u32 = 7u32
-
 priv const CFG_F_BOLD: u32 = 1u32
 priv const CFG_F_UNDERLINE: u32 = 4u32
 
@@ -138,7 +131,7 @@ priv struct CrCfgArgs {
 }
 
 priv fn cr_cfg_usage() -> str {
-    "usage: crimson-config [options]\n\nGraphical theme selector for Crimson. Choose Dark or Light mode and a color scheme;\nchanges save immediately to $$CRIMSON_CONFIG or $$XDG_CONFIG_HOME/crimson/config\n(default ~/.config/crimson/config).\n\nOptions:\n  --mode <dark|light>    start on this mode\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  --screenshot <png>     render the selector headlessly and exit\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
+    "crimson-config is confined to Crimson: type `crimson-config` (or `crimson config`)\ninside a running Crimson terminal to open the embedded theme selector. Running it\nfrom another terminal is refused.\n\nHeadless development/testing options:\n  --mode <dark|light>    start on this mode (with --screenshot)\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  --screenshot <png>     render the selector headlessly and exit\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
 }
 
 priv fn cr_cfg_parse_args(words: Vec<str>) -> CrCfgArgs {
@@ -742,75 +735,6 @@ pub fn cr_cfg_session_render(s: CrCfgSession, mut scratch: [u32], mut dst: [u32]
 // Window loops
 // ---------------------------------------------------------------------------
 
-priv fn cr_cfg_run_interactive(initial: CrConfig, path: str) -> u8
-    needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, std.sys.Stdio }
-{
-    let host: NativeHost = NativeHost.new()
-    let mbuf: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
-    let mv: [u32] = std.buf.slice_mut<u32>(mut mbuf, 0u64, 3u64)
-    if host.init(CFG_FONT_PX, mut mv) == 0u64 {
-        cr_cfg_write_err("crimson-config: failed to initialize fonts\n")
-        return 1u8
-    }
-    let cw: u32 = mbuf.get(0u64)
-    let ch: u32 = mbuf.get(1u64)
-    let cols: u64 = CFG_COLS
-    let rows: u64 = CFG_ROWS
-    let win_w: u32 = cols.to_u32() * cw + CFG_PAD_X * 2u32
-    let win_h: u32 = rows.to_u32() * ch + CFG_PAD_Y * 2u32
-    if host.open(std.bytes.of_str("Crimson Config"), win_w, win_h, 0u64) == 0u64 {
-        cr_cfg_write_err("crimson-config: failed to open native GPU window\n")
-        let _ = host.close()
-        return 1u8
-    }
-    let app: CrCfgApp = cr_cfg_app_new(initial, path)
-    let cells: Vec<u32> = Vec.filled<u32>(cols * rows * 4u64, 0u32)
-    let ev_words: buf<u32> = std.buf.filled<u32>(CFG_EVENT_SLOTS * CFG_EVENT_WORDS, 0u32)
-    let open: bool = true
-    let dirty: bool = true
-    while open {
-        if dirty {
-            dirty = false
-            let cv: [u32] = cells.items.slice_mut(0u64, cols * rows * 4u64)
-            cr_cfg_build_cells(app, mut cv, cols, rows)
-            let t: CrTheme = theme_for(app.mode, app.scheme)
-            let clear_rgb: u32 = t.bg.mix(t.fg, 0.025f32).pack()
-            let ok: u64 = host.render(cells.view_of(), cols, rows, cw, ch, CFG_PAD_X, CFG_PAD_Y, clear_rgb, t.cursor.pack())
-            if ok == 0u64 { dirty = true }
-        }
-        let evs: [u32] = std.buf.slice_mut<u32>(mut ev_words, 0u64, CFG_EVENT_SLOTS * CFG_EVENT_WORDS)
-        let count: u64 = host.wait_events(mut evs, 250u32)
-        let ei: u64 = 0u64
-        while ei < count && open {
-            let base: u64 = ei * CFG_EVENT_WORDS
-            ei += 1u64
-            let ek: u32 = ev_words.get(base)
-            let ea: u32 = ev_words.get(base + 1u64)
-            let eb: u32 = ev_words.get(base + 2u64)
-            let ec: u32 = ev_words.get(base + 3u64)
-            if ek == CFG_EV_QUIT {
-                open = false
-                break
-            }
-            if ek == CFG_EV_KEYDOWN {
-                let act: u32 = cr_cfg_handle_key(mut app, ea, eb, ec)
-                if (act & CR_CFG_ACT_CLOSE) != 0u32 {
-                    open = false
-                    break
-                }
-                dirty = true
-            } else if ek == CFG_EV_MOUSEDOWN && ec == 1u32 {
-                let col: u64 = if ea <= CFG_PAD_X { 0u64 } else { ((ea - CFG_PAD_X) / cw).to_u64() }
-                let row: u64 = if eb <= CFG_PAD_Y { 0u64 } else { ((eb - CFG_PAD_Y) / ch).to_u64() }
-                let _ = cr_cfg_handle_mouse(mut app, col, row)
-                dirty = true
-            }
-        }
-    }
-    let _ = host.close()
-    0u8
-}
-
 priv fn cr_cfg_run_screenshot(initial: CrConfig, path: str, shot_path: str) -> u8
     needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, std.sys.Stdio }
 {
@@ -864,6 +788,10 @@ pub fn cr_run_config(words: Vec<str>) -> u8
         let _ = cr_cfg_write_out("crimson-config 0.2.0 — graphical theme selector for Crimson\n")
         return 0u8
     }
+    if a.screenshot is .None {
+        cr_cfg_write_err("crimson-config: this command is confined to Crimson. Type `crimson-config` inside a Crimson terminal.\n")
+        return 2u8
+    }
     let initial: CrConfig = cr_config_load()
     if a.mode_override is .Some(m) { initial.mode = m }
     if a.scheme_override is .Some(s) { initial.scheme = s }
@@ -871,8 +799,8 @@ pub fn cr_run_config(words: Vec<str>) -> u8
         .Some(p) => p,
         .None => "",
     }
-    if a.screenshot is .Some(shot) {
-        return cr_cfg_run_screenshot(initial, path, shot)
+    match a.screenshot {
+        .Some(shot) => cr_cfg_run_screenshot(initial, path, shot),
+        .None => 2u8,
     }
-    cr_cfg_run_interactive(initial, path)
 }

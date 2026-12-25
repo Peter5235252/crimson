@@ -20,7 +20,8 @@ priv const CR_EVENT_WORDS: u64 = 10u64
 priv const CR_FRAME_MIN_NS: u64 = 6_000_000u64
 priv const CR_BLINK_NS: u64 = 530_000_000u64
 priv const CR_MAX_WAIT_MS: u64 = 1000u64
-priv const CR_CONFIG_POLL_NS: u64 = 250_000_000u64
+priv const CR_CONFIG_POLL_NS: u64 = 500_000_000u64
+priv const CR_MAINT_NS: u64 = 5_000_000_000u64
 priv const CR_SCROLLBACK_LINES: u64 = 2_000u64
 priv const CR_CMD_MAX: u64 = 32u64
 
@@ -66,7 +67,7 @@ priv struct CrArgs {
 }
 
 pub fn cr_usage() -> str {
-    "usage: crimson [options]\n       crimson config [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux).\nWarm blush ink on near-black by default; readable Dark/Light modes and eight color schemes.\n`crimson config` (alias: `crimson-config`) opens the graphical theme selector.\n\nOptions:\n  --cmd <command>        run a command instead of the default shell\n  --dir <path>           start in this working directory\n  --demo                 print the Crimson showcase before the shell\n  --screenshot <png>     render the showcase headlessly to a 2x PNG and exit\n  --mode <dark|light>    override the saved appearance mode\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
+    "usage: crimson [options]\n       crimson config [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux).\nWarm blush ink on near-black by default; readable Dark/Light modes and eight color schemes.\n`crimson config` (alias: `crimson-config`) opens the embedded theme selector inside Crimson.\n\nOptions:\n  --cmd <command>        run a command instead of the default shell\n  --dir <path>           start in this working directory\n  --demo                 print the Crimson showcase before the shell\n  --screenshot <png>     render the showcase headlessly to a 2x PNG and exit\n  --mode <dark|light>    override the saved appearance mode\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n\nShortcuts:\n  Ctrl+Shift+T           new tab (max 8); Ctrl+Shift+W closes the active tab\n  Ctrl+Tab / Ctrl+Shift+Tab  cycle tabs; the top tab strip is clickable\n  Ctrl+Shift+F           search scrollback; Enter/Shift+Enter navigate, Esc closes\n  Ctrl+Click             open an OSC 8 or plain http(s)/file/mailto hyperlink\n  crimson-config         open the embedded selector (confined to Crimson)\n"
 }
 
 pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
@@ -245,7 +246,7 @@ pub fn cr_demo_text() -> str {
     out.push("  \x1b[38;2;110;140;180m●\x1b[0m \x1b[38;2;122;150;112m●\x1b[0m \x1b[38;2;218;165;75m●\x1b[0m \x1b[38;2;178;108;148m●\x1b[0m  Box drawing:  ╭──────────╮  ╭──────────╮\r\n")
     out.push("  \x1b[38;2;95;160;165m●\x1b[0m \x1b[38;2;255;72;98m●\x1b[0m  Static:       │ ▁▂▃▄▅▆▇█ │  ╰──────────╯\r\n\r\n")
     out.push("  \x1b[38;2;244;63;94mcrimson\x1b[0m \x1b[2m~/Projects/crimson\x1b[0m \x1b[38;2;244;63;94m❯\x1b[0m blood test\r\n")
-    out.push("  \x1b[2mok listed=0 picked=19 executed=19 passed=19 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
+    out.push("  \x1b[2mok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
     out.push("  \x1b[38;2;244;63;94mfn\x1b[0m \x1b[38;2;253;164;175mmain\x1b[0m() -> u8 needs { Sdl, Ft, Vk } {\r\n")
     out.push("      let cells = cr_build_cells(term, theme)\r\n")
     out.push("      host.render(cells, cols, rows)   \x1b[2m// pure-Blood Vulkan host\x1b[0m\r\n")
@@ -266,11 +267,40 @@ priv struct CrSel {
     focus_col: u64 = 0u64,
 }
 
-priv struct CrApp {
+priv struct CrSearch {
+    active: bool = false,
+    query: str = "",
+    matches: Vec<vt.SearchMatch> = Vec.new<vt.SearchMatch>(),
+    idx: i64 = -1i64,
+}
+
+priv struct CrTab {
     term: vt.Terminal,
+    pt: pty.Pty,
+    fd: i32,
+    win: u64,
+    id: u32,
+    title: str,
+    last_title: str,
+    cwd: str,
+    sel: CrSel,
+    dragging: bool,
+    exited: bool,
+    cmd: [u8; 32],
+    cmd_len: u64,
+    cmd_overflow: bool,
+    search: CrSearch,
+}
+
+priv struct CrApp {
+    tabs: Vec<CrTab>,
+    active: u64,
+    next_tab_id: u32,
     theme: CrTheme,
+    config: CrConfig,
     cols: u64,
     rows: u64,
+    tab_bar_rows: u64,
     cell_w: u32,
     cell_h: u32,
     baseline: u32,
@@ -279,15 +309,31 @@ priv struct CrApp {
     dirty: bool,
     focused: bool,
     cursor_on: bool,
-    exited: bool,
-    dragging: bool,
-    sel: CrSel,
-    last_title: str,
     fullscreen: bool,
-    cmd: [u8; 32],
-    cmd_len: u64,
-    cmd_overflow: bool,
     want_config: bool,
+}
+
+priv fn cr_tab_make(move term: vt.Terminal, move pt: pty.Pty, id: u32, cwd: str, theme: CrTheme) -> CrTab {
+    let fd: i32 = cr_pty_fd(pt)
+    let win: u64 = cr_pty_win_handle(pt)
+    let _ = theme
+    CrTab {
+        term,
+        pt,
+        fd,
+        win,
+        id,
+        title: "shell",
+        last_title: "",
+        cwd: cwd.clone(),
+        sel: CrSel {},
+        dragging: false,
+        exited: false,
+        cmd: [0u8; 32],
+        cmd_len: 0u64,
+        cmd_overflow: false,
+        search: CrSearch {},
+    }
 }
 
 priv fn cr_vrgb(c: CrRgb) -> vt.Rgb {
@@ -329,14 +375,18 @@ priv fn cr_make_term(rows: u64, cols: u64, theme: CrTheme, mode: CrMode) -> vt.T
     term
 }
 
-/// Applies a hot-reloaded config to the live terminal palette and color-scheme reports.
-priv fn cr_apply_theme(mut app: CrApp, mut p: pty.Pty, fd: i32, cfg: CrConfig) needs { pty.PtySys, std.os.Libc } {
+/// Applies a hot-reloaded config to every live tab palette and color-scheme report.
+priv fn cr_apply_theme(mut app: CrApp, cfg: CrConfig) needs { pty.PtySys, std.os.Libc } {
     let t: CrTheme = theme_for(cfg.mode, cfg.scheme)
-    let pal: vt.Palette = cr_palette(t)
+    let i: u64 = 0u64
+    while i < app.tabs.len() {
+        app.tabs[i].term.set_palette(cr_palette(t))
+        app.tabs[i].term.set_color_scheme(cr_vt_scheme(cfg.mode))
+        cr_tab_drain_replies(mut app.tabs[i])
+        i += 1u64
+    }
+    app.config = cfg
     app.theme = t
-    app.term.set_palette(move pal)
-    app.term.set_color_scheme(cr_vt_scheme(cfg.mode))
-    cr_drain_replies(mut app.term, mut p, fd)
     app.dirty = true
 }
 
@@ -350,27 +400,47 @@ priv fn cr_sel_le(r1: u64, c1: u64, r2: u64, c2: u64) -> bool {
     r1 < r2 || (r1 == r2 && c1 <= c2)
 }
 
-/// Fills `cells` with 4 words per cell: [codepoint, fg 0xRRGGBB, bg 0xRRGGBB, flags].
-priv fn cr_build_cells(app: CrApp, mut cells: [u32]) {
-    let term: vt.Terminal = app.term
-    let theme: CrTheme = app.theme
-    let cols: u64 = app.cols
-    let rows: u64 = app.rows
+/// Builds one terminal grid into `cells` at `off_row` (used by screenshots and interactive tabs).
+priv fn cr_build_cells_into(
+    term: vt.Terminal,
+    theme: CrTheme,
+    cols: u64,
+    rows: u64,
+    off_row: u64,
+    view_rows: u64,
+    sel: CrSel,
+    cursor_on: bool,
+    search: CrSearch,
+    mut cells: [u32],
+) {
     let off: u64 = term.viewport_offset()
     let top_abs: u64 = cr_abs_top(term)
     let cursor: vt.Cursor = term.cursor()
     let modes: vt.Modes = term.modes()
-    let cursor_vis: bool = cursor.visible && modes.cursor_visible && off == 0u64 && app.cursor_on && cursor.row < rows && cursor.col < cols
-    let sel_on: bool = app.sel.active
-    let sel_a_is_start: bool = cr_sel_le(app.sel.anchor_row, app.sel.anchor_col, app.sel.focus_row, app.sel.focus_col)
-    let sel_sr: u64 = if sel_a_is_start { app.sel.anchor_row } else { app.sel.focus_row }
-    let sel_sc: u64 = if sel_a_is_start { app.sel.anchor_col } else { app.sel.focus_col }
-    let sel_er: u64 = if sel_a_is_start { app.sel.focus_row } else { app.sel.anchor_row }
-    let sel_ec: u64 = if sel_a_is_start { app.sel.focus_col } else { app.sel.anchor_col }
+    let cursor_vis: bool = cursor.visible && modes.cursor_visible && off == 0u64 && cursor_on && cursor.row < rows && cursor.col < cols
+    let sel_on: bool = sel.active
+    let sel_a_is_start: bool = cr_sel_le(sel.anchor_row, sel.anchor_col, sel.focus_row, sel.focus_col)
+    let sel_sr: u64 = if sel_a_is_start { sel.anchor_row } else { sel.focus_row }
+    let sel_sc: u64 = if sel_a_is_start { sel.anchor_col } else { sel.focus_col }
+    let sel_er: u64 = if sel_a_is_start { sel.focus_row } else { sel.anchor_row }
+    let sel_ec: u64 = if sel_a_is_start { sel.focus_col } else { sel.anchor_col }
+    let search_on: bool = search.active && search.query.len() > 0u64
+    let ms: [vt.SearchMatch] = search.matches.view_of()
+    let mcur: u64 = 0u64
 
     let i: u64 = 0u64
     while i < rows {
         let row_abs: u64 = top_abs + i
+        if search_on {
+            while mcur < ms.len() && ms[mcur].abs_row < row_abs { mcur += 1u64 }
+        }
+        let mstart: u64 = mcur
+        let mend: u64 = mcur
+        let me: u64 = mcur
+        if search_on {
+            while me < ms.len() && ms[me].abs_row == row_abs { me += 1u64 }
+        }
+        mcur = me
         let j: u64 = 0u64
         while j < cols {
             let cell: vt.Cell = term.cell(i, j)
@@ -399,12 +469,8 @@ priv fn cr_build_cells(app: CrApp, mut cells: [u32]) {
                 }
             }
             match cell.width() {
-                .WideTail => {
-                    skip = true
-                }
-                .Wide | .WideHead => {
-                    wide = true
-                }
+                .WideTail => { skip = true }
+                .Wide | .WideHead => { wide = true }
                 .Narrow => {}
             }
             let st: vt.Style = term.style_at(i, j)
@@ -416,10 +482,22 @@ priv fn cr_build_cells(app: CrApp, mut cells: [u32]) {
                 bg = tmp
             }
             if st.has_attr(vt.ATTR_DIM) {
-                fg = fg.mix(bg, 0.55)
+                fg = fg.mix(bg, 0.55f32)
             }
             if sel_on && cr_sel_le(sel_sr, sel_sc, row_abs, j) && cr_sel_le(row_abs, j, sel_er, sel_ec) {
                 bg = bg.mix(theme.selection_bg, theme.selection_alpha)
+            }
+            if search_on && mend > mstart {
+                let k: u64 = mstart
+                while k < mend {
+                    let m: vt.SearchMatch = ms[k]
+                    if m.abs_row == row_abs && j >= m.start_col && j < m.end_col {
+                        let cur_match: bool = search.idx >= 0i64 && k == search.idx.to_u64()
+                        bg = if cur_match { theme.active_match_bg } else { theme.match_bg }
+                        break
+                    }
+                    k += 1u64
+                }
             }
             let flags: u32 = 0u32
             if st.has_attr(vt.ATTR_BOLD) { flags |= CR_F_BOLD }
@@ -443,15 +521,116 @@ priv fn cr_build_cells(app: CrApp, mut cells: [u32]) {
                     .Underline => { flags |= CR_F_CURSOR_UNDERLINE }
                 }
             }
-            let idx: u64 = (i * cols + j) * 4u64
-            cells[idx] = if skip { 0u32 } else { cp }
-            cells[idx + 1u64] = fg.pack()
-            cells[idx + 2u64] = bg.pack()
-            cells[idx + 3u64] = flags
+            let idx: u64 = ((off_row + i) * cols + j) * 4u64
+            if off_row + i < view_rows {
+                cells[idx] = if skip { 0u32 } else { cp }
+                cells[idx + 1u64] = fg.pack()
+                cells[idx + 2u64] = bg.pack()
+                cells[idx + 3u64] = flags
+            }
             j += 1u64
         }
         i += 1u64
     }
+}
+
+priv fn cr_short_text(raw: str, max_chars: u64) -> str {
+    if raw.len() == 0u64 { return "shell" }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(max_chars * 4u64)
+    let i: u64 = 0u64
+    let count: u64 = 0u64
+    while i < raw.len() && count < max_chars {
+        let b: u8 = raw.byte(i)
+        if b < 0x20u8 || b == 0x7Fu8 {
+            out.push_byte(32u8)
+            i += 1u64
+            count += 1u64
+        } else if b < 0x80u8 {
+            out.push_byte(b)
+            i += 1u64
+            count += 1u64
+        } else {
+            let need: u64 = if (b & 0xE0u8) == 0xC0u8 { 2u64 } else if (b & 0xF0u8) == 0xE0u8 { 3u64 } else if (b & 0xF8u8) == 0xF0u8 { 4u64 } else { 1u64 }
+            if need == 1u64 || i + need > raw.len() {
+                out.push_byte(32u8)
+                i += 1u64
+            } else {
+                out.push_bytes(raw[i..i + need])
+                i += need
+            }
+            count += 1u64
+        }
+    }
+    out.into_str_lossy()
+}
+
+priv fn cr_draw_tab_bar(app: CrApp, mut cells: [u32]) {
+    let cols: u64 = app.cols
+    let view_rows: u64 = app.rows + app.tab_bar_rows
+    if app.tab_bar_rows == 0u64 || cols < 8u64 { return }
+    let t: CrTheme = app.theme
+    let bar_bg: CrRgb = t.bg.mix(t.fg, 0.085f32)
+    let idle_bg: CrRgb = t.bg.mix(t.fg, 0.035f32)
+    cr_cfg_fill(mut cells, cols, view_rows, 0u64, 0u64, cols, 1u64, bar_bg, bar_bg)
+    let slot_w: u64 = 12u64
+    let max_slots: u64 = if cols >= 4u64 { (cols - 2u64) / slot_w } else { 1u64 }
+    if max_slots == 0u64 { return }
+    let start: u64 = if app.active >= max_slots { app.active - max_slots + 1u64 } else { 0u64 }
+    let slot: u64 = 0u64
+    let ti: u64 = start
+    while ti < app.tabs.len() && slot < max_slots {
+        let x: u64 = 1u64 + slot * slot_w
+        let active_tab: bool = ti == app.active
+        let bg: CrRgb = if active_tab { t.cursor } else { idle_bg }
+        let fg: CrRgb = if active_tab { t.cursor_text } else { t.fg }
+        cr_cfg_fill(mut cells, cols, view_rows, x, 0u64, slot_w - 1u64, 1u64, bg, bg)
+        let title: str = cr_short_text(app.tabs[ti].title, 7u64)
+        let label: str = " ${ti + 1u64} ${title}"
+        let _ = cr_cfg_put_text(mut cells, cols, view_rows, x + 1u64, 0u64, label, fg, bg, if active_tab { CR_F_BOLD } else { 0u32 })
+        slot += 1u64
+        ti += 1u64
+    }
+    let hint_x: u64 = 1u64 + max_slots * slot_w
+    if hint_x + 10u64 < cols {
+        let hint: str = if app.tabs.len() > 1u64 { " Ctrl+T new " } else { "" }
+        let _ = cr_cfg_put_text(mut cells, cols, view_rows, hint_x, 0u64, hint, t.fg.mix(t.bg, 0.45f32), bar_bg, 0u32)
+    }
+}
+
+priv fn cr_draw_search_bar(app: CrApp, tab: CrTab, mut cells: [u32]) {
+    if !tab.search.active { return }
+    let cols: u64 = app.cols
+    let view_rows: u64 = app.rows + app.tab_bar_rows
+    if view_rows == 0u64 { return }
+    let row: u64 = view_rows - 1u64
+    let t: CrTheme = app.theme
+    let bg: CrRgb = t.bg.mix(t.fg, 0.13f32)
+    cr_cfg_fill(mut cells, cols, view_rows, 0u64, row, cols, 1u64, bg, bg)
+    let x0: u64 = cr_cfg_put_text(mut cells, cols, view_rows, 1u64, row, " /", t.cursor, bg, CR_F_BOLD)
+    let x1: u64 = cr_cfg_put_text(mut cells, cols, view_rows, x0, row, tab.search.query, t.fg, bg, 0u32)
+    let count: str = if tab.search.matches.len() > 0u64 {
+        let idx: u64 = if tab.search.idx < 0i64 { 0u64 } else { tab.search.idx.to_u64() + 1u64 }
+        "  ${idx}/${tab.search.matches.len()}"
+    } else if tab.search.query.len() > 0u64 {
+        "  0/0"
+    } else {
+        ""
+    }
+    let x2: u64 = cr_cfg_put_text(mut cells, cols, view_rows, x1, row, count, t.ansi[2u64], bg, 0u32)
+    let hint: str = "  Enter next · Shift+Enter prev · Esc close"
+    let _ = cr_cfg_put_text(mut cells, cols, view_rows, x2 + 2u64, row, hint, t.fg.mix(t.bg, 0.45f32), bg, 0u32)
+}
+
+/// Fills `cells` with the active tab's 4-word cells and the tab/search bars.
+priv fn cr_build_cells(app: CrApp, mut cells: [u32]) {
+    let idx: u64 = app.active
+    let view_rows: u64 = app.rows + app.tab_bar_rows
+    cr_build_cells_into(
+        app.tabs[idx].term, app.theme, app.cols, app.rows, app.tab_bar_rows, view_rows,
+        app.tabs[idx].sel, app.cursor_on, app.tabs[idx].search, mut cells,
+    )
+    cr_draw_tab_bar(app, mut cells)
+    cr_draw_search_bar(app, app.tabs[idx], mut cells)
 }
 
 // ---------------------------------------------------------------------------
@@ -505,23 +684,19 @@ priv fn cr_pty_write_posix(mut p: pty.Pty, fd: i32, bytes: [u8]) needs { pty.Pty
     }
 }
 
-priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.os.Libc } {
-    let cwd: str = match args.dir {
-        .Some(d) => d.clone(),
-        .None => "",
-    }
+priv fn cr_spawn_at(cwd: str, command: Option<str>, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.os.Libc } {
     let shell: str = std.sys.Env.var("SHELL") ?? CR_DEFAULT_SHELL
     let envs: Vec<(str, str)> = [
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
     ].to_vec()
     let options: pty.SpawnOptions = pty.SpawnOptions {
-        cwd,
+        cwd: cwd.clone(),
         env: pty.EnvPolicy.Overlay { set: move envs },
         size: pty.WinSize.new(rows.to_u16(), cols.to_u16()),
         raw_win_args: .None,
     }
-    let opened: Option<pty.Pty> = if args.cmd is .Some(cmd_text) {
+    let opened: Option<pty.Pty> = if command is .Some(cmd_text) {
         try {
             .Some(pty.Pty.spawn(CR_DEFAULT_SHELL, ["-c", cmd_text.clone()], options)?)
         } catch {
@@ -552,6 +727,14 @@ priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64) -> Option<pty.Pty> needs { 
         }
         .None => .None,
     }
+}
+
+priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.os.Libc } {
+    let cwd: str = match args.dir {
+        .Some(d) => d.clone(),
+        .None => "",
+    }
+    cr_spawn_at(cwd, args.cmd, rows, cols)
 }
 
 priv fn cr_pty_fd(p: pty.Pty) -> i32 {
@@ -677,96 +860,39 @@ priv fn cr_touch(mut app: CrApp, now_ns: u64) {
     let _ = now_ns
 }
 
-priv fn cr_copy_selection(host: NativeHost, mut app: CrApp) needs { std.Unsafe, Crt, Sdl } {
-    if !app.sel.active { return }
-    if app.sel.anchor_row == app.sel.focus_row && app.sel.anchor_col == app.sel.focus_col {
-        return
-    }
-    let sel: vt.Selection = vt.Selection {
-        anchor: vt.AbsPoint { abs_row: app.sel.anchor_row, col: app.sel.anchor_col },
-        focus: vt.AbsPoint { abs_row: app.sel.focus_row, col: app.sel.focus_col },
-        kind: vt.SelectionKind.Char,
-    }
-    app.term.set_selection(sel)
-    let text: str = app.term.selected_text()
-    app.term.clear_selection()
-    if text.len() > 0u64 {
-        host.clipboard_set(std.bytes.of_str(text))
-    }
-}
-
-priv fn cr_paste_clipboard(host: NativeHost, mut app: CrApp, mut p: pty.Pty, fd: i32, now_ns: u64) needs { std.Unsafe, Crt, Sdl, pty.PtySys, std.os.Libc } {
-    let raw: buf<u8> = std.buf.filled<u8>(65_536u64, 0u8)
-    let dst: [u8] = std.buf.slice_mut<u8>(mut raw, 0u64, 65_536u64)
-    let len: u64 = host.clipboard_get(mut dst)
-    if len == 0u64 { return }
-    if app.term.viewport_offset() > 0u64 {
-        app.term.scroll(vt.ScrollTarget.Bottom)
-        app.dirty = true
-    }
-    let bb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
-    bb.push_bytes(dst[0u64..len])
-    let decoded: Option<str> = try {
-        .Some(bb.to_str()?)
-    } catch {
-        std.Malformed { .. } => .None,
-    }
-    match decoded {
-        .Some(txt) => {
-            if txt.len() > 0u64 {
-                let enc: std.bytes.Bytes = app.term.encode_paste(txt)
-                if enc.len() > 0u64 {
-                    cr_pty_write(mut p, fd, enc.view_of())
-                }
-            }
-        }
-        .None => {}
-    }
-    cr_touch(mut app, now_ns)
-}
-
-priv fn cr_mouse_button(sdl_button: u32) -> vt.MouseButton {
-    if sdl_button == 1u32 { vt.MouseButton.Left } else if sdl_button == 3u32 { vt.MouseButton.Right } else if sdl_button == 2u32 { vt.MouseButton.Middle } else { vt.MouseButton.None }
-}
-
-priv fn cr_cell_at(app: CrApp, x: u32, y: u32) -> (u64, u64) {
-    let col: u64 = if x <= app.pad_x { 0u64 } else { ((x - app.pad_x) / app.cell_w).to_u64() }
-    let row: u64 = if y <= app.pad_y { 0u64 } else { ((y - app.pad_y) / app.cell_h).to_u64() }
-    let cc: u64 = if col >= app.cols { app.cols - 1u64 } else { col }
-    let rr: u64 = if row >= app.rows { app.rows - 1u64 } else { row }
-    (cc, rr)
-}
-
 priv fn cr_cmd_clear(mut app: CrApp) {
-    app.cmd_len = 0u64
-    app.cmd_overflow = false
+    let idx: u64 = app.active
+    app.tabs[idx].cmd_len = 0u64
+    app.tabs[idx].cmd_overflow = false
 }
 
 priv fn cr_cmd_append(mut app: CrApp, text: [u8]) {
-    if text.len() == 0u64 || app.cmd_overflow { return }
-    if app.cmd_len + text.len() > CR_CMD_MAX {
-        app.cmd_overflow = true
-        app.cmd_len = 0u64
+    let idx: u64 = app.active
+    if text.len() == 0u64 || app.tabs[idx].cmd_overflow { return }
+    if app.tabs[idx].cmd_len + text.len() > CR_CMD_MAX {
+        app.tabs[idx].cmd_overflow = true
+        app.tabs[idx].cmd_len = 0u64
         return
     }
     let i: u64 = 0u64
     while i < text.len() {
-        app.cmd[app.cmd_len] = text[i]
-        app.cmd_len += 1u64
+        app.tabs[idx].cmd[app.tabs[idx].cmd_len] = text[i]
+        app.tabs[idx].cmd_len += 1u64
         i += 1u64
     }
 }
 
 priv fn cr_cmd_backspace(mut app: CrApp) {
-    if app.cmd_overflow {
-        app.cmd_overflow = false
-        app.cmd_len = 0u64
+    let idx: u64 = app.active
+    if app.tabs[idx].cmd_overflow {
+        app.tabs[idx].cmd_overflow = false
+        app.tabs[idx].cmd_len = 0u64
         return
     }
-    if app.cmd_len == 0u64 { return }
-    app.cmd_len -= 1u64
-    while app.cmd_len > 0u64 && (app.cmd[app.cmd_len] & 0xC0u8) == 0x80u8 {
-        app.cmd_len -= 1u64
+    if app.tabs[idx].cmd_len == 0u64 { return }
+    app.tabs[idx].cmd_len -= 1u64
+    while app.tabs[idx].cmd_len > 0u64 && (app.tabs[idx].cmd[app.tabs[idx].cmd_len] & 0xC0u8) == 0x80u8 {
+        app.tabs[idx].cmd_len -= 1u64
     }
 }
 
@@ -793,30 +919,324 @@ priv fn cr_cmd_match(bytes: [u8; 32], len: u64, overflow: bool) -> bool {
 }
 
 priv fn cr_cmd_is_config(app: CrApp) -> bool {
-    cr_cmd_match(app.cmd, app.cmd_len, app.cmd_overflow)
+    let idx: u64 = app.active
+    cr_cmd_match(app.tabs[idx].cmd, app.tabs[idx].cmd_len, app.tabs[idx].cmd_overflow)
 }
 
 /// Sends DEL for every typed byte so the shell erases the intercepted command before the overlay.
-priv fn cr_cmd_erase_shell(mut p: pty.Pty, fd: i32, app: CrApp) needs { pty.PtySys, std.os.Libc } {
+priv fn cr_cmd_erase_shell(mut app: CrApp) needs { pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
     let del: [u8; 1] = [127u8]
     let i: u64 = 0u64
-    while i < app.cmd_len {
-        cr_pty_write(mut p, fd, del)
+    while i < app.tabs[idx].cmd_len {
+        cr_pty_write(mut app.tabs[idx].pt, app.tabs[idx].fd, del)
         i += 1u64
     }
 }
 
+priv fn cr_copy_selection(host: NativeHost, mut app: CrApp) needs { std.Unsafe, Crt, Sdl } {
+    let idx: u64 = app.active
+    if !app.tabs[idx].sel.active { return }
+    if app.tabs[idx].sel.anchor_row == app.tabs[idx].sel.focus_row && app.tabs[idx].sel.anchor_col == app.tabs[idx].sel.focus_col {
+        return
+    }
+    let sel: vt.Selection = vt.Selection {
+        anchor: vt.AbsPoint { abs_row: app.tabs[idx].sel.anchor_row, col: app.tabs[idx].sel.anchor_col },
+        focus: vt.AbsPoint { abs_row: app.tabs[idx].sel.focus_row, col: app.tabs[idx].sel.focus_col },
+        kind: vt.SelectionKind.Char,
+    }
+    app.tabs[idx].term.set_selection(sel)
+    let text: str = app.tabs[idx].term.selected_text()
+    app.tabs[idx].term.clear_selection()
+    if text.len() > 0u64 {
+        host.clipboard_set(std.bytes.of_str(text))
+    }
+}
+
+priv fn cr_paste_clipboard(host: NativeHost, mut app: CrApp, now_ns: u64) needs { std.Unsafe, Crt, Sdl, pty.PtySys, std.os.Libc } {
+    let raw: buf<u8> = std.buf.filled<u8>(65_536u64, 0u8)
+    let dst: [u8] = std.buf.slice_mut<u8>(mut raw, 0u64, 65_536u64)
+    let len: u64 = host.clipboard_get(mut dst)
+    if len == 0u64 { return }
+    let idx: u64 = app.active
+    if app.tabs[idx].term.viewport_offset() > 0u64 {
+        app.tabs[idx].term.scroll(vt.ScrollTarget.Bottom)
+        app.dirty = true
+    }
+    let bb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(len)
+    bb.push_bytes(dst[0u64..len])
+    let decoded: Option<str> = try {
+        .Some(bb.to_str()?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match decoded {
+        .Some(txt) => {
+            if txt.len() > 0u64 {
+                let enc: std.bytes.Bytes = app.tabs[idx].term.encode_paste(txt)
+                if enc.len() > 0u64 {
+                    cr_pty_write(mut app.tabs[idx].pt, app.tabs[idx].fd, enc.view_of())
+                }
+            }
+        }
+        .None => {}
+    }
+    cr_touch(mut app, now_ns)
+}
+
+priv fn cr_mouse_button(sdl_button: u32) -> vt.MouseButton {
+    if sdl_button == 1u32 { vt.MouseButton.Left } else if sdl_button == 3u32 { vt.MouseButton.Right } else if sdl_button == 2u32 { vt.MouseButton.Middle } else { vt.MouseButton.None }
+}
+
+/// Maps a pixel position to a terminal cell, accounting for the optional tab bar row.
+priv fn cr_cell_at(app: CrApp, x: u32, y: u32) -> (u64, u64) {
+    let col: u64 = if x <= app.pad_x { 0u64 } else { ((x - app.pad_x) / app.cell_w).to_u64() }
+    let view_row: u64 = if y <= app.pad_y { 0u64 } else { ((y - app.pad_y) / app.cell_h).to_u64() }
+    let cc: u64 = if col >= app.cols { app.cols - 1u64 } else { col }
+    let row: u64 = if view_row < app.tab_bar_rows { 0u64 } else { view_row - app.tab_bar_rows }
+    let rr: u64 = if row >= app.rows { app.rows - 1u64 } else { row }
+    (cc, rr)
+}
+
+priv fn cr_view_cell_at(app: CrApp, x: u32, y: u32) -> (u64, u64) {
+    let col: u64 = if x <= app.pad_x { 0u64 } else { ((x - app.pad_x) / app.cell_w).to_u64() }
+    let view_row: u64 = if y <= app.pad_y { 0u64 } else { ((y - app.pad_y) / app.cell_h).to_u64() }
+    let total: u64 = app.rows + app.tab_bar_rows
+    let cc: u64 = if col >= app.cols { app.cols - 1u64 } else { col }
+    let rr: u64 = if view_row >= total { total - 1u64 } else { view_row }
+    (cc, rr)
+}
+
+// --- Search ---------------------------------------------------------------
+
+priv const CR_SEARCH_MAX_MATCHES: u64 = 2048u64
+priv const CR_SEARCH_QUERY_MAX: u64 = 64u64
+
+priv fn cr_search_reset(mut s: CrSearch) {
+    s.active = false
+    s.query = ""
+    s.matches.clear()
+    s.idx = -1i64
+}
+
+priv fn cr_search_drop_last(s: str) -> str {
+    if s.len() == 0u64 { return "" }
+    let end: u64 = s.len() - 1u64
+    let start: u64 = end
+    while start > 0u64 && (s.byte(start) & 0xC0u8) == 0x80u8 {
+        start -= 1u64
+    }
+    s[0u64..start].clone()
+}
+
+priv fn cr_tab_scroll_to_match(mut tab: CrTab, target_abs: u64, rows: u64) {
+    let sb: u64 = tab.term.scrollback_len()
+    let cur: u64 = tab.term.viewport_offset()
+    let top: u64 = if sb >= cur { sb - cur } else { 0u64 }
+    if target_abs >= top && target_abs < top + rows { return }
+    let desired: u64 = if target_abs >= sb { 0u64 } else {
+        let d: u64 = sb - target_abs
+        if d > sb { sb } else { d }
+    }
+    let delta: i64 = desired.to_i64() - cur.to_i64()
+    tab.term.scroll(vt.ScrollTarget.Delta(delta))
+}
+
+priv fn cr_search_apply(mut app: CrApp) needs { pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
+    app.tabs[idx].search.matches.clear()
+    app.tabs[idx].search.idx = -1i64
+    let q: str = app.tabs[idx].search.query
+    if q.len() == 0u64 { return }
+    let found: Vec<vt.SearchMatch> = Vec.new<vt.SearchMatch>()
+    let state: vt.SearchState = app.tabs[idx].term.search_start(q)
+    let done: bool = false
+    while !done && found.len() < CR_SEARCH_MAX_MATCHES {
+        match app.tabs[idx].term.search_step(mut state, 64u64, mut found) {
+            .Done => done = true,
+            .Continue => {}
+        }
+    }
+    app.tabs[idx].search.matches = move found
+    if app.tabs[idx].search.matches.len() > 0u64 {
+        app.tabs[idx].search.idx = 0i64
+        let m: vt.SearchMatch = app.tabs[idx].search.matches[0u64]
+        cr_tab_scroll_to_match(mut app.tabs[idx], m.abs_row, app.rows)
+    }
+    app.dirty = true
+}
+
+priv fn cr_search_toggle(mut app: CrApp) {
+    let idx: u64 = app.active
+    if app.tabs[idx].search.active {
+        cr_search_reset(mut app.tabs[idx].search)
+    } else {
+        cr_search_reset(mut app.tabs[idx].search)
+        app.tabs[idx].search.active = true
+    }
+    cr_cmd_clear(mut app)
+    app.dirty = true
+}
+
+/// Handles a key while search is active. Returns false only when search should close.
+priv fn cr_search_key(mut app: CrApp, code: u32, cp: u32, mods: u32) -> bool needs { pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
+    let _ = cp
+    if code == 4u32 || ((mods & 2u32) != 0u32 && cp == 99u32) {
+        cr_search_reset(mut app.tabs[idx].search)
+        app.dirty = true
+        return false
+    }
+    if code == 3u32 {
+        app.tabs[idx].search.query = cr_search_drop_last(app.tabs[idx].search.query)
+        cr_search_apply(mut app)
+        return true
+    }
+    if code == 1u32 {
+        let n: u64 = app.tabs[idx].search.matches.len()
+        if n > 0u64 {
+            let shift: bool = (mods & 1u32) != 0u32
+            let cur: i64 = app.tabs[idx].search.idx
+            let next: i64 = if shift {
+                if cur <= 0i64 { n.to_i64() - 1i64 } else { cur - 1i64 }
+            } else {
+                if cur < 0i64 || cur + 1i64 >= n.to_i64() { 0i64 } else { cur + 1i64 }
+            }
+            app.tabs[idx].search.idx = next
+            let m: vt.SearchMatch = app.tabs[idx].search.matches[next.to_u64()]
+            cr_tab_scroll_to_match(mut app.tabs[idx], m.abs_row, app.rows)
+        }
+        app.dirty = true
+        return true
+    }
+    if code == 13u32 {
+        app.tabs[idx].term.scroll(vt.ScrollTarget.PageUp)
+        app.dirty = true
+        return true
+    }
+    if code == 14u32 {
+        app.tabs[idx].term.scroll(vt.ScrollTarget.PageDown)
+        app.dirty = true
+        return true
+    }
+    true
+}
+
+priv fn cr_search_text(mut app: CrApp, text: [u8]) needs { pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
+    if text.len() == 0u64 || app.tabs[idx].search.query.len() + text.len() > CR_SEARCH_QUERY_MAX { return }
+    let add: str = try {
+        std.text.from_utf8_slice(text)?
+    } catch {
+        std.Malformed { .. } => return (),
+    }
+    app.tabs[idx].search.query = std.text.concat(app.tabs[idx].search.query, add)
+    cr_search_apply(mut app)
+}
+
+// --- Hyperlinks -----------------------------------------------------------
+
+priv fn cr_url_char_ok(b: u8) -> bool {
+    !(b == 32u8 || b == 9u8 || b < 32u8 || b == 34u8 || b == 39u8 || b == 60u8 || b == 62u8 || b == 40u8 || b == 41u8 || b == 91u8 || b == 93u8 || b == 123u8 || b == 125u8)
+}
+
+priv fn cr_url_trim_end(s: str) -> str {
+    let end: u64 = s.len()
+    while end > 0u64 {
+        let b: u8 = s.byte(end - 1u64)
+        if b == 46u8 || b == 44u8 || b == 59u8 || b == 58u8 || b == 33u8 || b == 63u8 {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    s[0u64..end].clone()
+}
+
+/// Finds a plain http(s)/file/mailto URL spanning display column `col` in `row_text`.
+priv fn cr_url_at(row_text: str, col: u64) -> Option<str> {
+    let len: u64 = row_text.len()
+    if len == 0u64 { return .None }
+    let bpos: u64 = 0u64
+    let cell: u64 = 0u64
+    while cell < col && bpos < len {
+        let b: u8 = row_text.byte(bpos)
+        let adv: u64 = if b < 0x80u8 { 1u64 } else if (b & 0xE0u8) == 0xC0u8 { 2u64 } else if (b & 0xF0u8) == 0xE0u8 { 3u64 } else if (b & 0xF8u8) == 0xF0u8 { 4u64 } else { 1u64 }
+        if bpos + adv > len { break }
+        bpos += adv
+        cell += 1u64
+    }
+    if bpos >= len { return .None }
+    let start: u64 = bpos
+    while start > 0u64 {
+        let b: u8 = row_text.byte(start - 1u64)
+        if !cr_url_char_ok(b) { break }
+        start -= 1u64
+    }
+    let end: u64 = bpos
+    while end < len && cr_url_char_ok(row_text.byte(end)) {
+        end += 1u64
+    }
+    if end <= start { return .None }
+    let token: str = cr_url_trim_end(row_text[start..end].clone())
+    if token.starts_with("https://") || token.starts_with("http://") || token.starts_with("file://") || token.starts_with("mailto:") {
+        if token.len() > 8u64 { return .Some(token) }
+    }
+    .None
+}
+
+priv fn cr_open_uri(uri: str) -> bool needs { std.sys.Process } {
+    if uri.len() == 0u64 { return false }
+    if std.os.target() is .Windows {
+        return false
+    }
+    let prog: str = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+    let cmd: std.sys.Command = std.sys.command(prog)
+    std.sys.arg(mut cmd, uri)
+    let ok: bool = try {
+        let _ = std.sys.Process.run_status(cmd)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    ok
+}
+
+priv fn cr_open_link_at(mut app: CrApp, x: u32, y: u32) -> bool needs { std.sys.Process, pty.PtySys, std.os.Libc } {
+    let (col, row) = cr_cell_at(app, x, y)
+    let idx: u64 = app.active
+    let link: Option<str> = match app.tabs[idx].term.hyperlink_at(row, col) {
+        .Some(h) => if h.uri.len() > 0u64 { .Some(h.uri.clone()) } else { .None },
+        .None => .None,
+    }
+    match link {
+        .Some(uri) => {
+            if cr_open_uri(uri) { return true }
+        }
+        .None => {}
+    }
+    let text: str = app.tabs[idx].term.row_text(row)
+    match cr_url_at(text, col) {
+        .Some(uri) => {
+            if cr_open_uri(uri) { return true }
+        }
+        .None => {}
+    }
+    false
+}
+
+// --- Keyboard / mouse -----------------------------------------------------
+
 priv fn cr_handle_key(
     host: NativeHost,
     mut app: CrApp,
-    mut p: pty.Pty,
-    fd: i32,
     code: u32,
     cp: u32,
     mods_bits: u32,
     repeat: bool,
     now_ns: u64,
 ) needs { std.Unsafe, Crt, Sdl, pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
     let ctrl: bool = (mods_bits & 2u32) != 0u32
     let alt: bool = (mods_bits & 4u32) != 0u32
     let shift: bool = (mods_bits & 1u32) != 0u32
@@ -829,19 +1249,19 @@ priv fn cr_handle_key(
             return ()
         }
         if lower == 118u32 {
-            cr_paste_clipboard(host, mut app, mut p, fd, now_ns)
+            cr_paste_clipboard(host, mut app, now_ns)
             cr_cmd_clear(mut app)
             return ()
         }
     }
     if shift && !ctrl && !alt && !superk {
         if code == 13u32 {
-            app.term.scroll(vt.ScrollTarget.PageUp)
+            app.tabs[idx].term.scroll(vt.ScrollTarget.PageUp)
             app.dirty = true
             return ()
         }
         if code == 14u32 {
-            app.term.scroll(vt.ScrollTarget.PageDown)
+            app.tabs[idx].term.scroll(vt.ScrollTarget.PageDown)
             app.dirty = true
             return ()
         }
@@ -852,8 +1272,8 @@ priv fn cr_handle_key(
         host.set_fullscreen(if app.fullscreen { 1u64 } else { 0u64 })
         return ()
     }
-    if code == 1u32 && !ctrl && !alt && !superk && cr_cmd_is_config(app) && !app.term.is_alt_screen() {
-        cr_cmd_erase_shell(mut p, fd, app)
+    if code == 1u32 && !ctrl && !alt && !superk && cr_cmd_is_config(app) && !app.tabs[idx].term.is_alt_screen() {
+        cr_cmd_erase_shell(mut app)
         cr_cmd_clear(mut app)
         app.want_config = true
         return ()
@@ -868,8 +1288,8 @@ priv fn cr_handle_key(
     let named: bool = code != 0u32
     let send: bool = named || (ctrl && !alt)
     if !send { return () }
-    if app.term.viewport_offset() > 0u64 {
-        app.term.scroll(vt.ScrollTarget.Bottom)
+    if app.tabs[idx].term.viewport_offset() > 0u64 {
+        app.tabs[idx].term.scroll(vt.ScrollTarget.Bottom)
     }
     match cr_key_from_code(code, cp) {
         .Some(k) => {
@@ -880,9 +1300,9 @@ priv fn cr_handle_key(
                 action: if repeat { vt.KeyAction.Repeat } else { vt.KeyAction.Press },
                 text: "",
             }
-            let bytes: std.bytes.Bytes = app.term.encode_key(ev, vt.OptionAsAlt.Both)
+            let bytes: std.bytes.Bytes = app.tabs[idx].term.encode_key(ev, vt.OptionAsAlt.Both)
             if bytes.len() > 0u64 {
-                cr_pty_write(mut p, fd, bytes.view_of())
+                cr_pty_write(mut app.tabs[idx].pt, app.tabs[idx].fd, bytes.view_of())
             }
             cr_touch(mut app, now_ns)
         }
@@ -890,24 +1310,26 @@ priv fn cr_handle_key(
     }
 }
 
-priv fn cr_handle_text(mut app: CrApp, mut p: pty.Pty, fd: i32, text: [u8], mods_bits: u32, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+priv fn cr_handle_text(mut app: CrApp, text: [u8], mods_bits: u32, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
     if text.len() == 0u64 { return }
     if (mods_bits & 2u32) != 0u32 || (mods_bits & 8u32) != 0u32 { return }
-    if app.term.viewport_offset() > 0u64 {
-        app.term.scroll(vt.ScrollTarget.Bottom)
+    let idx: u64 = app.active
+    if app.tabs[idx].term.viewport_offset() > 0u64 {
+        app.tabs[idx].term.scroll(vt.ScrollTarget.Bottom)
     }
     if (mods_bits & 4u32) != 0u32 {
         cr_cmd_clear(mut app)
         let esc: str = "\x1b"
-        cr_pty_write(mut p, fd, std.bytes.of_str(esc))
+        cr_pty_write(mut app.tabs[idx].pt, app.tabs[idx].fd, std.bytes.of_str(esc))
     } else {
         cr_cmd_append(mut app, text)
     }
-    cr_pty_write(mut p, fd, text)
+    cr_pty_write(mut app.tabs[idx].pt, app.tabs[idx].fd, text)
     cr_touch(mut app, now_ns)
 }
 
-priv fn cr_mouse_report(mut app: CrApp, mut p: pty.Pty, fd: i32, button: vt.MouseButton, action: vt.MouseAction, col: u64, row: u64, x: u32, y: u32) needs { pty.PtySys, std.os.Libc } {
+priv fn cr_mouse_report(mut app: CrApp, button: vt.MouseButton, action: vt.MouseAction, col: u64, row: u64, x: u32, y: u32) needs { pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
     let ev: vt.MouseEvent = vt.MouseEvent {
         button,
         action,
@@ -917,72 +1339,79 @@ priv fn cr_mouse_report(mut app: CrApp, mut p: pty.Pty, fd: i32, button: vt.Mous
         px_x: x,
         px_y: y,
     }
-    let bytes: std.bytes.Bytes = app.term.encode_mouse(ev)
+    let bytes: std.bytes.Bytes = app.tabs[idx].term.encode_mouse(ev)
     if bytes.len() > 0u64 {
-        cr_pty_write(mut p, fd, bytes.view_of())
+        cr_pty_write(mut app.tabs[idx].pt, app.tabs[idx].fd, bytes.view_of())
     }
 }
 
-priv fn cr_handle_mouse_down(mut app: CrApp, mut p: pty.Pty, fd: i32, x: u32, y: u32, button: u32, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+priv fn cr_handle_mouse_down(mut app: CrApp, x: u32, y: u32, button: u32, ctrl_click: bool, now_ns: u64) needs { std.sys.Process, pty.PtySys, std.os.Libc } {
+    if ctrl_click && button == 1u32 {
+        if cr_open_link_at(mut app, x, y) { return }
+    }
+    let idx: u64 = app.active
     let (col, row) = cr_cell_at(app, x, y)
-    let tracking: vt.MouseTracking = app.term.modes().mouse_tracking
+    let tracking: vt.MouseTracking = app.tabs[idx].term.modes().mouse_tracking
     if !(tracking is vt.MouseTracking.None) {
-        cr_mouse_report(mut app, mut p, fd, cr_mouse_button(button), vt.MouseAction.Press, col, row, x, y)
+        cr_mouse_report(mut app, cr_mouse_button(button), vt.MouseAction.Press, col, row, x, y)
         return ()
     }
     if button != 1u32 { return }
-    let abs_row: u64 = cr_abs_top(app.term) + row
-    app.sel = CrSel { active: true, anchor_row: abs_row, anchor_col: col, focus_row: abs_row, focus_col: col }
-    app.dragging = true
+    let abs_row: u64 = cr_abs_top(app.tabs[idx].term) + row
+    app.tabs[idx].sel = CrSel { active: true, anchor_row: abs_row, anchor_col: col, focus_row: abs_row, focus_col: col }
+    app.tabs[idx].dragging = true
     app.dirty = true
     cr_touch(mut app, now_ns)
 }
 
-priv fn cr_handle_mouse_move(mut app: CrApp, mut p: pty.Pty, fd: i32, x: u32, y: u32, left_down: bool, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+priv fn cr_handle_mouse_move(mut app: CrApp, x: u32, y: u32, left_down: bool, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
     let (col, row) = cr_cell_at(app, x, y)
-    let tracking: vt.MouseTracking = app.term.modes().mouse_tracking
+    let tracking: vt.MouseTracking = app.tabs[idx].term.modes().mouse_tracking
     if !(tracking is vt.MouseTracking.None) {
         if left_down && (tracking is vt.MouseTracking.Button || tracking is vt.MouseTracking.Any) {
-            cr_mouse_report(mut app, mut p, fd, vt.MouseButton.Left, vt.MouseAction.Move, col, row, x, y)
+            cr_mouse_report(mut app, vt.MouseButton.Left, vt.MouseAction.Move, col, row, x, y)
         }
         return ()
     }
-    if !app.dragging { return }
-    let abs_row: u64 = cr_abs_top(app.term) + row
-    if abs_row != app.sel.focus_row || col != app.sel.focus_col {
-        app.sel.focus_row = abs_row
-        app.sel.focus_col = col
+    if !app.tabs[idx].dragging { return }
+    let abs_row: u64 = cr_abs_top(app.tabs[idx].term) + row
+    if abs_row != app.tabs[idx].sel.focus_row || col != app.tabs[idx].sel.focus_col {
+        app.tabs[idx].sel.focus_row = abs_row
+        app.tabs[idx].sel.focus_col = col
         app.dirty = true
     }
     cr_touch(mut app, now_ns)
 }
 
-priv fn cr_handle_mouse_up(mut app: CrApp, mut p: pty.Pty, fd: i32, x: u32, y: u32, button: u32) needs { pty.PtySys, std.os.Libc } {
+priv fn cr_handle_mouse_up(mut app: CrApp, x: u32, y: u32, button: u32) needs { pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
     let (col, row) = cr_cell_at(app, x, y)
-    let tracking: vt.MouseTracking = app.term.modes().mouse_tracking
+    let tracking: vt.MouseTracking = app.tabs[idx].term.modes().mouse_tracking
     if !(tracking is vt.MouseTracking.None) {
-        cr_mouse_report(mut app, mut p, fd, cr_mouse_button(button), vt.MouseAction.Release, col, row, x, y)
+        cr_mouse_report(mut app, cr_mouse_button(button), vt.MouseAction.Release, col, row, x, y)
         return ()
     }
     if button == 1u32 {
-        app.dragging = false
+        app.tabs[idx].dragging = false
     }
 }
 
-priv fn cr_handle_wheel(mut app: CrApp, mut p: pty.Pty, fd: i32, dx: i32, dy: i32, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
-    let tracking: vt.MouseTracking = app.term.modes().mouse_tracking
+priv fn cr_handle_wheel(mut app: CrApp, dx: i32, dy: i32, now_ns: u64) needs { pty.PtySys, std.os.Libc } {
+    let idx: u64 = app.active
+    let tracking: vt.MouseTracking = app.tabs[idx].term.modes().mouse_tracking
     if !(tracking is vt.MouseTracking.None) {
         if dy > 0i32 {
-            cr_mouse_report(mut app, mut p, fd, vt.MouseButton.WheelUp, vt.MouseAction.Press, 0u64, 0u64, 0u32, 0u32)
+            cr_mouse_report(mut app, vt.MouseButton.WheelUp, vt.MouseAction.Press, 0u64, 0u64, 0u32, 0u32)
         } else if dy < 0i32 {
-            cr_mouse_report(mut app, mut p, fd, vt.MouseButton.WheelDown, vt.MouseAction.Press, 0u64, 0u64, 0u32, 0u32)
+            cr_mouse_report(mut app, vt.MouseButton.WheelDown, vt.MouseAction.Press, 0u64, 0u64, 0u32, 0u32)
         }
         return ()
     }
     if dy > 0i32 {
-        app.term.scroll(vt.ScrollTarget.Delta(dy.to_i64() * 3i64))
+        app.tabs[idx].term.scroll(vt.ScrollTarget.Delta(dy.to_i64() * 3i64))
     } else if dy < 0i32 {
-        app.term.scroll(vt.ScrollTarget.Delta(dy.to_i64() * 3i64))
+        app.tabs[idx].term.scroll(vt.ScrollTarget.Delta(dy.to_i64() * 3i64))
     }
     let _ = dx
     app.dirty = true
@@ -992,6 +1421,21 @@ priv fn cr_handle_wheel(mut app: CrApp, mut p: pty.Pty, fd: i32, dx: i32, dy: i3
 /// Answers terminal queries (DA1, DSR, XTWINOPS, OSC color, kitty keyboard, ...). `pkg/vt`
 /// queues the reply bytes as `vt.Event.Reply`; a host that drops them leaves shells such as
 /// fish and bash waiting for a terminal response at startup, which looks like a locked terminal.
+priv fn cr_tab_drain_replies(mut tab: CrTab) needs { pty.PtySys, std.os.Libc } {
+    let events: Vec<vt.Event> = Vec.new<vt.Event>()
+    tab.term.drain_events(mut events)
+    for ev in move events {
+        match move ev {
+            .Reply(bytes) => {
+                if bytes.len() > 0u64 {
+                    cr_pty_write(mut tab.pt, tab.fd, bytes.view_of())
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 priv fn cr_drain_replies(mut term: vt.Terminal, mut p: pty.Pty, fd: i32) needs { pty.PtySys, std.os.Libc } {
     let events: Vec<vt.Event> = Vec.new<vt.Event>()
     term.drain_events(mut events)
@@ -1007,14 +1451,210 @@ priv fn cr_drain_replies(mut term: vt.Terminal, mut p: pty.Pty, fd: i32) needs {
     }
 }
 
-priv fn cr_sync_title(host: NativeHost, mut app: CrApp) needs { std.Unsafe, Crt, Sdl } {
-    let raw: str = app.term.title()
+priv fn cr_tab_refresh_title(mut tab: CrTab) {
+    let raw: str = tab.term.title()
     if raw.len() == 0u64 { return }
     let clean: str = cr_sanitize_title(raw)
-    if clean.len() > 0u64 && clean != app.last_title {
-        host.set_title(clean)
-        app.last_title = clean
+    if clean.len() > 0u64 {
+        tab.title = clean
     }
+}
+
+priv fn cr_sync_title(host: NativeHost, mut app: CrApp) needs { std.Unsafe, Crt, Sdl } {
+    let idx: u64 = app.active
+    let raw: str = app.tabs[idx].term.title()
+    if raw.len() > 0u64 {
+        let clean: str = cr_sanitize_title(raw)
+        if clean.len() > 0u64 {
+            app.tabs[idx].title = clean.clone()
+            if clean != app.tabs[idx].last_title {
+                host.set_title(std.bytes.of_str(clean))
+                app.tabs[idx].last_title = clean
+            }
+        }
+    }
+    // Apply a reasonable title even if the shell never sends OSC 0/2.
+    let _ = idx
+}
+
+// ---------------------------------------------------------------------------
+// Tabs and session helpers
+// ---------------------------------------------------------------------------
+
+priv const CR_MAX_TABS: u64 = 8u64
+
+priv fn cr_hex_val(b: u8) -> i32 {
+    if b >= 48u8 && b <= 57u8 { return (b - 48u8).to_i32() }
+    if b >= 65u8 && b <= 70u8 { return (b - 55u8).to_i32() }
+    if b >= 97u8 && b <= 102u8 { return (b - 87u8).to_i32() }
+    -1i32
+}
+
+/// Normalizes an OSC 7 `file://` URI (or plain path) into a clean working directory string.
+priv fn cr_clean_cwd(s: str) -> str {
+    let raw: str = if s.starts_with("file://") {
+        let rest: str = s[7u64..s.len()]
+        if rest.starts_with("/") {
+            rest.clone()
+        } else {
+            let slash: Option<u64> = .None
+            let k: u64 = 0u64
+            while k < rest.len() {
+                if rest.byte(k) == 47u8 {
+                    slash = .Some(k)
+                    break
+                }
+                k += 1u64
+            }
+            match slash {
+                .Some(pos) => rest[pos..rest.len()].clone(),
+                .None => "/",
+            }
+        }
+    } else {
+        s.clone()
+    }
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(raw.len())
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let b: u8 = raw.byte(i)
+        if b == 37u8 && i + 2u64 < raw.len() {
+            let hi: i32 = cr_hex_val(raw.byte(i + 1u64))
+            let lo: i32 = cr_hex_val(raw.byte(i + 2u64))
+            if hi >= 0i32 && lo >= 0i32 {
+                out.push_byte((hi * 16i32 + lo).to_u8())
+                i += 3u64
+                continue
+            }
+        }
+        if b == 10u8 || b == 13u8 {
+            out.push_byte(32u8)
+        } else {
+            out.push_byte(b)
+        }
+        i += 1u64
+    }
+    out.into_str_lossy()
+}
+
+priv fn cr_active_cwd(app: CrApp) -> str {
+    let idx: u64 = app.active
+    let osc: str = app.tabs[idx].term.cwd()
+    if osc.len() > 0u64 {
+        cr_clean_cwd(osc)
+    } else {
+        cr_clean_cwd(app.tabs[idx].cwd.clone())
+    }
+}
+
+priv fn cr_session_save_app(app: CrApp) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let tabs: Vec<str> = Vec.with_capacity<str>(app.tabs.len())
+    let i: u64 = 0u64
+    while i < app.tabs.len() {
+        let osc: str = app.tabs[i].term.cwd()
+        let raw: str = if osc.len() > 0u64 { osc } else { app.tabs[i].cwd.clone() }
+        tabs.push(cr_clean_cwd(raw))
+        i += 1u64
+    }
+    cr_session_save(CrSession { tabs: move tabs, active: app.active })
+}
+
+priv fn cr_app_dispose(move app: CrApp) needs { pty.PtySys, std.os.Libc } {
+    for tab in move app.tabs {
+        let _ = tab.pt.kill_and_close()
+    }
+}
+
+priv fn cr_discard_tabs(move tabs: Vec<CrTab>) needs { pty.PtySys, std.os.Libc } {
+    for tab in move tabs {
+        let _ = tab.pt.kill_and_close()
+    }
+}
+
+priv fn cr_worker_cmd(kind: u8, tab: u32, fd: i32, win: u64) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(17u64)
+    b.push_byte(kind)
+    b.push_u32_le(tab)
+    b.push_u32_le(fd.to_u32())
+    b.push_u64_le(win)
+    b.into_vec()
+}
+
+priv fn cr_send_worker_cmd(cmd_sink: std.sync.Sink<Vec<u8>>, kind: u8, tab: u32, fd: i32, win: u64) {
+    let _ = cmd_sink.try_send(cr_worker_cmd(kind, tab, fd, win))
+}
+
+priv fn cr_find_tab(app: CrApp, id: u32) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < app.tabs.len() {
+        if app.tabs[i].id == id { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn cr_app_add_tab(mut app: CrApp, cmd_sink: std.sync.Sink<Vec<u8>>, cwd: str, activate: bool) -> bool
+    needs { pty.PtySys, std.sys.Env, std.os.Libc } {
+    if app.tabs.len() >= CR_MAX_TABS { return false }
+    let rows: u64 = app.rows
+    let cols: u64 = app.cols
+    let opened: Option<pty.Pty> = cr_spawn_at(cwd, .None, rows, cols)
+    match opened {
+        .Some(pt) => {
+            let id: u32 = app.next_tab_id
+            app.next_tab_id += 1u32
+            let term: vt.Terminal = cr_make_term(rows, cols, app.theme, app.config.mode)
+            let tab: CrTab = cr_tab_make(move term, move pt, id, cwd, app.theme)
+            let fd: i32 = tab.fd
+            let win: u64 = tab.win
+            app.tabs.push(move tab)
+            if activate { app.active = app.tabs.len() - 1u64 }
+            cr_send_worker_cmd(cmd_sink, 0u8, id, fd, win)
+            app.dirty = true
+            true
+        }
+        .None => false,
+    }
+}
+
+/// Removes tab `idx` and kills its PTY. Returns false when no tabs remain.
+priv fn cr_app_drop_tab(mut app: CrApp, cmd_sink: std.sync.Sink<Vec<u8>>, idx: u64, notify_worker: bool) -> bool
+    needs { pty.PtySys, std.os.Libc } {
+    if idx >= app.tabs.len() { return app.tabs.len() > 0u64 }
+    let tab: CrTab = try {
+        app.tabs.remove(idx)?
+    } catch {
+        NotFound {} => return app.tabs.len() > 0u64,
+    }
+    let id: u32 = tab.id
+    let tfd: i32 = tab.fd
+    let twin: u64 = tab.win
+    if notify_worker { cr_send_worker_cmd(cmd_sink, 1u8, id, tfd, twin) }
+    let _ = tab.pt.kill_and_close()
+    if app.tabs.len() == 0u64 {
+        app.active = 0u64
+        return false
+    }
+    if idx < app.active { app.active -= 1u64 }
+    if app.active >= app.tabs.len() { app.active = app.tabs.len() - 1u64 }
+    let new_idx: u64 = app.active
+    cr_search_reset(mut app.tabs[new_idx].search)
+    cr_touch(mut app, 0u64)
+    true
+}
+
+priv fn cr_tab_index_at_col(app: CrApp, col: u64) -> Option<u64> {
+    if app.tab_bar_rows == 0u64 || col < 1u64 { return .None }
+    let slot_w: u64 = 12u64
+    let max_slots: u64 = if app.cols >= 4u64 { (app.cols - 2u64) / slot_w } else { 1u64 }
+    if max_slots == 0u64 { return .None }
+    let rel: u64 = col - 1u64
+    let slot: u64 = rel / slot_w
+    if slot >= max_slots { return .None }
+    if rel % slot_w >= slot_w - 1u64 { return .None }
+    let start: u64 = if app.active >= max_slots { app.active - max_slots + 1u64 } else { 0u64 }
+    let ti: u64 = start + slot
+    if ti < app.tabs.len() { .Some(ti) } else { .None }
 }
 
 // ---------------------------------------------------------------------------
@@ -1097,31 +1737,9 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
     }
     let bg_packed: u32 = theme.bg.pack()
     let cursor_packed: u32 = theme.cursor.pack()
-    let app: CrApp = CrApp {
-        term: move term,
-        theme,
-        cols,
-        rows,
-        cell_w: cw,
-        cell_h: ch,
-        baseline,
-        pad_x: pad,
-        pad_y: pad,
-        dirty: true,
-        focused: true,
-        cursor_on: true,
-        exited: false,
-        dragging: false,
-        sel: CrSel {},
-        last_title: "",
-        fullscreen: false,
-        cmd: [0u8; 32],
-        cmd_len: 0u64,
-        cmd_overflow: false,
-        want_config: false,
-    }
+    let _ = baseline
     let cv: [u32] = std.buf.slice_mut<u32>(mut cellz, 0u64, cols * rows * 4u64)
-    cr_build_cells(app, mut cv)
+    cr_build_cells_into(term, theme, cols, rows, 0u64, rows, CrSel {}, true, CrSearch {}, mut cv)
     let ok_render: u64 = host.render(std.buf.slice<u32>(cellz, 0u64, cols * rows * 4u64), cols, rows, cw, ch, pad, pad, bg_packed, cursor_packed)
     let ok_save: u64 = if ok_render != 0u64 { host.save_png(std.bytes.of_str(path)) } else { 0u64 }
     let _ = host.close()
@@ -1132,16 +1750,32 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
 // Interactive terminal
 // ---------------------------------------------------------------------------
 
+priv fn cr_update_window_title(host: NativeHost, app: CrApp) needs { std.Unsafe, Crt, Sdl } {
+    let idx: u64 = app.active
+    let title: str = if app.tabs[idx].last_title.len() > 0u64 {
+        app.tabs[idx].last_title.clone()
+    } else if app.tabs[idx].title.len() > 0u64 && app.tabs[idx].title != "shell" {
+        app.tabs[idx].title.clone()
+    } else {
+        CR_DEFAULT_TITLE
+    }
+    host.set_title(std.bytes.of_str(title))
+}
+
 priv fn cr_run_interactive(args: CrArgs) -> u8
     needs {
         std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, HostWake, WinPty, pty.PtySys, std.tasks.Tasks, std.os.Libc,
-        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
+        std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
     }
 {
     let host: NativeHost = NativeHost.new()
     let t_boot: u64 = std.sys.Clock.now()
     let trace_on: bool = std.sys.Env.var("CRIMSON_TRACE") is .Some(_)
     let fs_test_ms: u64 = match std.sys.Env.var("CRIMSON_TEST_FULLSCREEN_MS") {
+        .Some(v) => std.num.parse_u64(v) ?? 0u64,
+        .None => 0u64,
+    }
+    let exit_test_ms: u64 = match std.sys.Env.var("CRIMSON_TEST_EXIT_MS") {
         .Some(v) => std.num.parse_u64(v) ?? 0u64,
         .None => 0u64,
     }
@@ -1157,9 +1791,10 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     let ch: u32 = mbuf.get(1u64)
     let baseline: u32 = mbuf.get(2u64)
     let cols: u64 = CR_DEFAULT_COLS
-    let rows: u64 = CR_DEFAULT_ROWS
+    let view_rows: u64 = CR_DEFAULT_ROWS
+    let rows: u64 = if view_rows > 1u64 { view_rows - 1u64 } else { 1u64 }
     let win_w: u32 = cols.to_u32() * cw + CR_PAD_X * 2u32
-    let win_h: u32 = rows.to_u32() * ch + CR_PAD_Y * 2u32
+    let win_h: u32 = view_rows.to_u32() * ch + CR_PAD_Y * 2u32
     let hidden: u64 = if std.sys.Env.var("CRIMSON_TEST_HIDDEN") is .Some(_) { 1u64 } else { 0u64 }
     if host.open(std.bytes.of_str(CR_DEFAULT_TITLE), win_w, win_h, hidden) == 0u64 {
         cr_write_err("crimson: failed to open native GPU window\n")
@@ -1178,28 +1813,90 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         cr_trace("gpu=$gpu cell=${cw}x${ch} baseline=$baseline open_ms=$open_ms")
     }
 
-    let opened: Option<pty.Pty> = cr_spawn(args, rows, cols)
-    let .Some(pt) = move opened else {
-        cr_write_err("crimson: failed to start shell\n")
-        let _ = host.close()
-        return 1u8
-    }
-    let pty_fd: i32 = cr_pty_fd(pt)
-    let pty_win: u64 = cr_pty_win_handle(pt)
-    let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
-
-    if std.sys.Env.var("CRIMSON_TRACE") is .Some(_) {
-        let dr: u64 = 0u64
-        while dr < rows {
-            cr_trace("row $dr=[${term.row_text(dr).trim()}]")
-            dr += 1u64
+    let cmd_mode: bool = args.cmd is .Some(_)
+    let no_session: bool = cmd_mode || args.dir is .Some(_) || std.sys.Env.var("CRIMSON_NO_SESSION") is .Some(_)
+    let session_enabled: bool = !no_session
+    let restored: CrSession = if session_enabled { cr_session_load() } else { CrSession {} }
+    let tabs: Vec<CrTab> = Vec.new<CrTab>()
+    let next_id: u32 = 0u32
+    if session_enabled && restored.tabs.len() > 0u64 {
+        let want: u64 = if restored.tabs.len() > CR_MAX_TABS { CR_MAX_TABS } else { restored.tabs.len() }
+        let i: u64 = 0u64
+        while i < want {
+            let cwd: str = restored.tabs[i].clone()
+            let opened: Option<pty.Pty> = cr_spawn_at(cwd, .None, rows, cols)
+            match opened {
+                .Some(pt) => {
+                    let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+                    let tab: CrTab = cr_tab_make(move term, move pt, next_id, cwd, theme)
+                    next_id += 1u32
+                    tabs.push(move tab)
+                }
+                .None => {
+                    if cwd.len() > 0u64 {
+                        match cr_spawn_at("", .None, rows, cols) {
+                            .Some(pt2) => {
+                                let term2: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+                                let tab2: CrTab = cr_tab_make(move term2, move pt2, next_id, "", theme)
+                                next_id += 1u32
+                                tabs.push(move tab2)
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+            }
+            i += 1u64
         }
     }
+    if tabs.len() == 0u64 {
+        let cwd: str = match args.dir {
+            .Some(d) => d.clone(),
+            .None => "",
+        }
+        let opened: Option<pty.Pty> = cr_spawn(args, rows, cols)
+        match opened {
+            .Some(pt) => {
+                let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+                let tab: CrTab = cr_tab_make(move term, move pt, next_id, cwd, theme)
+                next_id += 1u32
+                tabs.push(move tab)
+            }
+            .None => {
+                if cwd.len() > 0u64 && cmd_mode {
+                    match cr_spawn_at("", args.cmd, rows, cols) {
+                        .Some(pt2) => {
+                            let term2: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+                            let tab2: CrTab = cr_tab_make(move term2, move pt2, next_id, "", theme)
+                            next_id += 1u32
+                            tabs.push(move tab2)
+                        }
+                        .None => {
+                            cr_discard_tabs(move tabs)
+                            cr_write_err("crimson: failed to start shell\n")
+                            let _ = host.close()
+                            return 1u8
+                        }
+                    }
+                } else {
+                    cr_discard_tabs(move tabs)
+                    cr_write_err("crimson: failed to start shell\n")
+                    let _ = host.close()
+                    return 1u8
+                }
+            }
+        }
+    }
+    let active_initial: u64 = if restored.tabs.len() > 0u64 && restored.active < tabs.len() { restored.active } else { 0u64 }
     let app: CrApp = CrApp {
-        term: move term,
+        tabs: move tabs,
+        active: active_initial,
+        next_tab_id: next_id,
         theme,
+        config: cfg,
         cols,
         rows,
+        tab_bar_rows: 1u64,
         cell_w: cw,
         cell_h: ch,
         baseline,
@@ -1208,19 +1905,20 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         dirty: true,
         focused: true,
         cursor_on: true,
-        exited: false,
-        dragging: false,
-        sel: CrSel {},
-        last_title: "",
         fullscreen: false,
-        cmd: [0u8; 32],
-        cmd_len: 0u64,
-        cmd_overflow: false,
         want_config: false,
     }
     if args.demo {
-        app.term.feed_str(cr_demo_text())
+        app.tabs[app.active].term.feed_str(cr_demo_text())
         app.dirty = true
+    }
+    if trace_on {
+        cr_trace("tabs=${app.tabs.len()} active=${app.active} term_rows=${app.rows} view_rows=${view_rows}")
+        let dr: u64 = 0u64
+        while dr < app.rows {
+            cr_trace("row $dr=[${app.tabs[app.active].term.row_text(dr).trim()}]")
+            dr += 1u64
+        }
     }
 
     let cfg_override: bool = args.mode is .Some(_) || args.scheme is .Some(_)
@@ -1231,336 +1929,456 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     }
     let config_ui: CrCfgSession = cr_cfg_session_new(active_cfg, config_path)
     let cfg_cells: Vec<u32> = Vec.new<u32>()
-    let cells: Vec<u32> = Vec.filled<u32>(app.cols * app.rows * 4u64, 0u32)
+    let cells: Vec<u32> = Vec.filled<u32>(app.cols * (app.rows + app.tab_bar_rows) * 4u64, 0u32)
     let ev_words: buf<u32> = std.buf.filled<u32>(CR_EVENT_SLOTS * CR_EVENT_WORDS, 0u32)
     let ch_out: std.sync.Channel<Vec<u8>> = std.sync.Channel.unbounded<Vec<u8>>()
     let sink: std.sync.Sink<Vec<u8>> = ch_out.sink()
+    let cmd_ch: std.sync.Channel<Vec<u8>> = std.sync.Channel.unbounded<Vec<u8>>()
+    let cmd_sink: std.sync.Sink<Vec<u8>> = cmd_ch.sink()
     let stop: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.new_atomic<u32>(0u32)
     let wake_pending: std.sync.Shared<std.sync.Atomic<u32>> = std.sync.Shared.new_atomic<u32>(0u32)
-    let actions: Vec<u8> = Vec.new<u8>()
+    let init_id: u32 = app.tabs[0u64].id
+    let init_fd: i32 = app.tabs[0u64].fd
+    let init_win: u64 = app.tabs[0u64].win
 
-    scope {
-        let worker = fork {
-            cr_pty_reader(pty_fd, pty_win, sink.share(), stop.share(), wake_pending.share())
-        }
-        let open = true
-        let first_frame = true
-        let input_dirty = false
-        let has_presented = false
-        let last_present_ns: u64 = 0u64
-        let cursor_on = true
-        let next_blink_ns: u64 = t_boot + CR_BLINK_NS
-        let rows_now: u64 = app.rows
-        let cols_now: u64 = app.cols
-        let noticed = false
-        let close_after_render = false
-        let config_open = false
-        let next_cfg_poll_ns: u64 = t_boot + CR_CONFIG_POLL_NS
-        let fs_stage: u32 = 0u32
-
-        while open {
-            let now: u64 = std.sys.Clock.now()
-            if !cfg_override && now >= next_cfg_poll_ns {
-                next_cfg_poll_ns = now + CR_CONFIG_POLL_NS
-                let disk_cfg: CrConfig = cr_config_load()
-                if disk_cfg != active_cfg {
-                    active_cfg = disk_cfg
-                    cr_apply_theme(mut app, mut pt, pty_fd, active_cfg)
-                    if config_open { cr_cfg_session_sync(mut config_ui, active_cfg) }
-                    if trace_on { cr_trace("config hot-reload mode=${cr_mode_name(active_cfg.mode)} scheme=${cr_scheme_name(active_cfg.scheme)}") }
-                }
+    let _run: u8 = cmd_ch.with_receiver(|cmd_rx: std.sync.Receiver<Vec<u8>>| -> u8 {
+        scope {
+            let worker = fork {
+                cr_pty_reader(init_id, init_fd, init_win, cmd_rx.share(), sink.share(), stop.share(), wake_pending.share())
             }
-            if fs_test_ms > 0u64 {
-                let el: u64 = if now >= t_boot { now - t_boot } else { 0u64 }
-                if fs_stage == 0u32 && el >= fs_test_ms {
-                    fs_stage = 1u32
-                    if trace_on { cr_trace("test: fullscreen on") }
-                    host.set_fullscreen(1u64)
-                } else if fs_stage == 1u32 && el >= fs_test_ms * 2u64 {
-                    fs_stage = 2u32
-                    if trace_on { cr_trace("test: fullscreen off") }
-                    host.set_fullscreen(0u64)
-                } else if fs_stage == 2u32 && el >= fs_test_ms * 3u64 {
-                    fs_stage = 3u32
-                    if trace_on { cr_trace("test: fullscreen on (2)") }
-                    host.set_fullscreen(1u64)
-                }
+            let ti0: u64 = 1u64
+            while ti0 < app.tabs.len() {
+                cr_send_worker_cmd(cmd_sink, 0u8, app.tabs[ti0].id, app.tabs[ti0].fd, app.tabs[ti0].win)
+                ti0 += 1u64
             }
+            let open = true
+            let first_frame = true
+            let input_dirty = false
+            let has_presented = false
+            let last_present_ns: u64 = 0u64
+            let cursor_on = true
+            let next_blink_ns: u64 = t_boot + CR_BLINK_NS
+            let noticed = false
+            let close_after_render = false
+            let config_open = false
+            let next_cfg_poll_ns: u64 = t_boot + CR_CONFIG_POLL_NS
+            let next_maint_ns: u64 = t_boot + CR_MAINT_NS
+            let fs_stage: u32 = 0u32
 
-            // 1. Drain every PTY chunk queued by the reader thread.
-            let got_data = false
-            let closed = false
-            let batch_chunks: u64 = 0u64
-            let batch_bytes: u64 = 0u64
-            if !app.exited {
-                wake_pending.with(|a: std.sync.Atomic<u32>| -> () { a.store(0u32, std.sync.Ordering.Release) })
-                loop {
-                    match ch_out.try_recv() {
-                        .Ok(chunk) => {
-                            if chunk.len() == 0u64 {
-                                app.exited = true
-                                break
-                            }
-                            app.term.feed(chunk.view_of())
-                            batch_chunks += 1u64
-                            batch_bytes += chunk.len()
-                            got_data = true
-                        }
-                        .Err(.Empty) => break,
-                        .Err(.Closed) => {
-                            closed = true
-                            break
-                        }
+            while open {
+                let now: u64 = std.sys.Clock.now()
+                if exit_test_ms > 0u64 && now >= t_boot + exit_test_ms * 1_000_000u64 {
+                    if session_enabled { let _ = cr_session_save_app(app) }
+                    open = false
+                    break
+                }
+                if !cfg_override && now >= next_cfg_poll_ns {
+                    next_cfg_poll_ns = now + CR_CONFIG_POLL_NS
+                    let disk_cfg: CrConfig = cr_config_load()
+                    if disk_cfg != active_cfg {
+                        active_cfg = disk_cfg
+                        cr_apply_theme(mut app, active_cfg)
+                        if config_open { cr_cfg_session_sync(mut config_ui, active_cfg) }
+                        if trace_on { cr_trace("config hot-reload mode=${cr_mode_name(active_cfg.mode)} scheme=${cr_scheme_name(active_cfg.scheme)}") }
                     }
                 }
-            }
-            if closed && !app.exited {
-                app.exited = true
-            }
-            if app.exited && !noticed {
-                noticed = true
-                close_after_render = true
-                app.dirty = true
-            }
-            if got_data {
-                cr_drain_replies(mut app.term, mut pt, pty_fd)
-                if !config_open {
-                    cr_sync_title(host, mut app)
-                    cursor_on = true
+                if now >= next_maint_ns {
+                    next_maint_ns = now + CR_MAINT_NS
+                    let mt: u64 = 0u64
+                    while mt < app.tabs.len() {
+                        if app.tabs[mt].term.page_count() > 4u64 {
+                            let _ = app.tabs[mt].term.compress_cold_scrollback(4u64)
+                        }
+                        mt += 1u64
+                    }
+                    let _ = std.mem.trim_heap()
+                }
+                if fs_test_ms > 0u64 {
+                    let el: u64 = if now >= t_boot { now - t_boot } else { 0u64 }
+                    if fs_stage == 0u32 && el >= fs_test_ms * 1_000_000u64 {
+                        fs_stage = 1u32
+                        if trace_on { cr_trace("test: fullscreen on") }
+                        host.set_fullscreen(1u64)
+                    } else if fs_stage == 1u32 && el >= fs_test_ms * 2_000_000u64 {
+                        fs_stage = 2u32
+                        if trace_on { cr_trace("test: fullscreen off") }
+                        host.set_fullscreen(0u64)
+                    } else if fs_stage == 2u32 && el >= fs_test_ms * 3_000_000u64 {
+                        fs_stage = 3u32
+                        if trace_on { cr_trace("test: fullscreen on (2)") }
+                        host.set_fullscreen(1u64)
+                    }
+                }
+
+                // 1. Drain all tagged PTY chunks from the reader worker.
+                let got_active = false
+                let batch_chunks: u64 = 0u64
+                let batch_bytes: u64 = 0u64
+                wake_pending.with(|a: std.sync.Atomic<u32>| -> () { a.store(0u32, std.sync.Ordering.Release) })
+                let draining = true
+                while draining {
+                    match ch_out.try_recv() {
+                        .Ok(chunk) => {
+                            let b: [u8] = chunk.view_of()
+                            if b.len() >= 4u64 {
+                                let tid: u32 = cr_le_u32(b, 0u64)
+                                let plen: u64 = b.len() - 4u64
+                                match cr_find_tab(app, tid) {
+                                    .Some(ti) => {
+                                        if plen == 0u64 {
+                                            if app.tabs.len() == 1u64 {
+                                                app.tabs[ti].exited = true
+                                                noticed = true
+                                                close_after_render = true
+                                                if session_enabled { let _ = cr_session_save(CrSession {}) }
+                                                app.dirty = true
+                                            } else {
+                                                let was_active: bool = ti == app.active
+                                                let _ = cr_app_drop_tab(mut app, cmd_sink, ti, false)
+                                                if session_enabled { let _ = cr_session_save_app(app) }
+                                                if was_active {
+                                                    cr_update_window_title(host, app)
+                                                    cursor_on = true
+                                                    next_blink_ns = now + CR_BLINK_NS
+                                                }
+                                                app.dirty = true
+                                            }
+                                        } else {
+                                            app.tabs[ti].term.feed(b[4u64..b.len()])
+                                            cr_tab_drain_replies(mut app.tabs[ti])
+                                            let old_title: str = app.tabs[ti].title.clone()
+                                            cr_tab_refresh_title(mut app.tabs[ti])
+                                            batch_chunks += 1u64
+                                            batch_bytes += plen
+                                            if ti == app.active {
+                                                got_active = true
+                                            } else if old_title != app.tabs[ti].title {
+                                                app.dirty = true
+                                            }
+                                        }
+                                    }
+                                    .None => {}
+                                }
+                            }
+                        }
+                        .Err(.Empty) => draining = false,
+                        .Err(.Closed) => draining = false,
+                    }
+                }
+                if noticed && app.tabs.len() == 1u64 {
+                    // Final frame for the last exiting tab is already requested.
+                }
+                if got_active {
+                    if !config_open {
+                        cr_sync_title(host, mut app)
+                        cursor_on = true
+                        next_blink_ns = now + CR_BLINK_NS
+                        app.dirty = true
+                    }
+                    if trace_on { cr_trace("pty batch chunks=$batch_chunks bytes=$batch_bytes") }
+                }
+
+                // 2. Cursor blink (static config overlay skips blink redraws).
+                if !config_open && now >= next_blink_ns {
+                    if app.focused { cursor_on = !cursor_on } else { cursor_on = true }
                     next_blink_ns = now + CR_BLINK_NS
                     app.dirty = true
                 }
-                if trace_on {
-                    cr_trace("pty batch chunks=$batch_chunks bytes=$batch_bytes")
-                }
-            }
+                app.cursor_on = cursor_on
 
-            // 2. Cursor blink (the config overlay is static, so skip blink redraws there).
-            if !config_open && now >= next_blink_ns {
-                if app.focused {
-                    cursor_on = !cursor_on
-                } else {
-                    cursor_on = true
-                }
-                next_blink_ns = now + CR_BLINK_NS
-                app.dirty = true
-            }
-            app.cursor_on = cursor_on
-
-            // 3. Present a frame: user input bypasses the burst ceiling; PTY-driven repaints are
-            //    coalesced to CR_FRAME_MIN_NS so sustained output never stalls present.
-            let need_draw: bool = app.dirty || first_frame || input_dirty || close_after_render
-            let now_frame: u64 = std.sys.Clock.now()
-            let frame_due: bool = first_frame || !has_presented || input_dirty || close_after_render || now_frame >= last_present_ns + CR_FRAME_MIN_NS
-            if need_draw && frame_due {
-                app.dirty = false
-                first_frame = false
-                input_dirty = false
-                let n4: u64 = app.cols * app.rows * 4u64
-                if n4 > cells.len() {
-                    cells = Vec.filled<u32>(n4, 0u32)
-                }
-                let tb0: u64 = std.sys.Clock.now()
-                let cv: [u32] = cells.items.slice_mut(0u64, app.cols * app.rows * 4u64)
-                if config_open {
-                    let need_cfg: u64 = cr_cfg_session_cells_needed()
-                    if cfg_cells.len() < need_cfg {
-                        cfg_cells = Vec.filled<u32>(need_cfg, 0u32)
-                    }
-                    let scv: [u32] = cfg_cells.items.slice_mut(0u64, need_cfg)
-                    cr_cfg_session_render(config_ui, mut scv, mut cv, app.cols, app.rows)
-                } else {
-                    cr_build_cells(app, mut cv)
-                }
-                let render_bg: u32 = if config_open { cr_cfg_session_backdrop(app.theme) } else { app.theme.bg.pack() }
-                let t0: u64 = std.sys.Clock.now()
-                let ok: u64 = host.render(
-                    cells.view_of(), app.cols, app.rows,
-                    app.cell_w, app.cell_h, app.pad_x, app.pad_y, render_bg, app.theme.cursor.pack(),
-                )
-                let t1: u64 = std.sys.Clock.now()
-                if ok == 0u64 {
-                    // Surface transition (fullscreen/resize) or temporary swapchain loss: keep the
-                    // pane dirty so the next paced frame retries instead of freezing on a stale image.
-                    app.dirty = true
-                }
-                has_presented = true
-                last_present_ns = t1
-                if trace_on {
-                    let build_us: u64 = if t0 >= tb0 { (t0 - tb0) / 1000u64 } else { 0u64 }
-                    let pres_us: u64 = if t1 >= t0 { (t1 - t0) / 1000u64 } else { 0u64 }
-                    let first_ms: u64 = if t1 >= t_boot { (t1 - t_boot) / 1_000_000u64 } else { 0u64 }
-                    cr_trace("frame build_us=$build_us render_us=$pres_us ok=$ok since_boot_ms=$first_ms cols=${app.cols} rows=${app.rows}")
-                }
-                if close_after_render {
-                    open = false
-                    break
-                }
-            }
-
-            // 4. Wait for host input, a PTY wake, or the next blink/frame deadline.
-            let now_wait: u64 = std.sys.Clock.now()
-            let still_dirty: bool = app.dirty || first_frame || input_dirty
-            let draw_now: bool = first_frame || !has_presented || input_dirty || now_wait >= last_present_ns + CR_FRAME_MIN_NS
-                    let wait_ms0: u64 = if still_dirty && !draw_now {
-                let due_ns: u64 = last_present_ns + CR_FRAME_MIN_NS
-                let rem_ns: u64 = if due_ns > now_wait { due_ns - now_wait } else { 0u64 }
-                let ms: u64 = (rem_ns + 999_999u64) / 1_000_000u64
-                if ms < 1u64 { 1u64 } else { ms }
-            } else {
-                let blink_rem: u64 = if next_blink_ns > now_wait { (next_blink_ns - now_wait + 999_999u64) / 1_000_000u64 } else { 0u64 }
-                if blink_rem == 0u64 { 0u64 } else if blink_rem > CR_MAX_WAIT_MS { CR_MAX_WAIT_MS } else { blink_rem }
-            }
-            let poll_ms: u64 = if cfg_override { CR_MAX_WAIT_MS } else {
-                let rem: u64 = if next_cfg_poll_ns > now_wait { next_cfg_poll_ns - now_wait } else { 0u64 }
-                (rem + 999_999u64) / 1_000_000u64
-            }
-            let wait_ms: u64 = if poll_ms < wait_ms0 { poll_ms } else { wait_ms0 }
-            let evs: [u32] = std.buf.slice_mut<u32>(mut ev_words, 0u64, CR_EVENT_SLOTS * CR_EVENT_WORDS)
-            let count: u64 = host.wait_events(mut evs, wait_ms.to_u32())
-
-            // 5. Route host events.
-            let ei: u64 = 0u64
-            while ei < count && open {
-                let base: u64 = ei * CR_EVENT_WORDS
-                ei += 1u64
-                let ek: u32 = ev_words.get(base)
-                let ea: u32 = ev_words.get(base + 1u64)
-                let eb: u32 = ev_words.get(base + 2u64)
-                let ec: u32 = ev_words.get(base + 3u64)
-                let ed: u32 = ev_words.get(base + 4u64)
-                if trace_on {
-                    cr_trace("ev kind=$ek a=$ea b=$eb c=$ec d=$ed")
-                }
-                if ek == CR_EV_QUIT {
-                    open = false
-                    break
-                }
-                let ev_now: u64 = std.sys.Clock.now()
-                if ek == CR_EV_RESIZE {
-                    let w: u32 = ea
-                    let h: u32 = eb
-                    let new_cols: u64 = if w > CR_PAD_X * 2u32 { ((w - CR_PAD_X * 2u32) / app.cell_w).to_u64() } else { 1u64 }
-                    let new_rows: u64 = if h > CR_PAD_Y * 2u32 { ((h - CR_PAD_Y * 2u32) / app.cell_h).to_u64() } else { 1u64 }
-                    if new_cols != app.cols || new_rows != app.rows {
-                        app.cols = new_cols
-                        app.rows = new_rows
-                        app.sel.active = false
-                        app.dragging = false
-                        app.term.resize(new_rows, new_cols)
-                        cr_drain_replies(mut app.term, mut pt, pty_fd)
-                        cr_pty_resize(pt, new_rows, new_cols)
-                        app.dirty = true
-                        input_dirty = true
-                    }
-                } else if ek == CR_EV_KEYDOWN {
+                // 3. Present a frame.
+                let need_draw: bool = app.dirty || first_frame || input_dirty || close_after_render
+                let now_frame: u64 = std.sys.Clock.now()
+                let frame_due: bool = first_frame || !has_presented || input_dirty || close_after_render || now_frame >= last_present_ns + CR_FRAME_MIN_NS
+                if need_draw && frame_due {
+                    app.dirty = false
+                    first_frame = false
+                    input_dirty = false
+                    let total_rows: u64 = app.rows + app.tab_bar_rows
+                    let n4: u64 = app.cols * total_rows * 4u64
+                    if n4 > cells.len() { cells = Vec.filled<u32>(n4, 0u32) }
+                    let tb0: u64 = std.sys.Clock.now()
+                    let cv: [u32] = cells.items.slice_mut(0u64, n4)
                     if config_open {
-                        let act: u32 = cr_cfg_session_key(mut config_ui, ea, eb, ec)
-                        if (act & CR_CFG_ACT_CHANGED) != 0u32 {
-                            active_cfg = cr_cfg_session_config(config_ui)
-                            cr_apply_theme(mut app, mut pt, pty_fd, active_cfg)
-                            if trace_on { cr_trace("config hot-reload mode=${cr_mode_name(active_cfg.mode)} scheme=${cr_scheme_name(active_cfg.scheme)}") }
-                        }
-                        if (act & CR_CFG_ACT_CLOSE) != 0u32 {
-                            config_open = false
-                            app.sel.active = false
-                            app.dragging = false
-                            app.cursor_on = true
-                            cursor_on = true
-                            next_blink_ns = ev_now + CR_BLINK_NS
-                            let restore: str = if app.last_title.len() > 0u64 { app.last_title.clone() } else { CR_DEFAULT_TITLE }
-                            host.set_title(std.bytes.of_str(restore))
-                            cr_sync_title(host, mut app)
-                            app.dirty = true
-                        } else {
-                            app.dirty = true
-                        }
-                        input_dirty = true
+                        let need_cfg: u64 = cr_cfg_session_cells_needed()
+                        if cfg_cells.len() < need_cfg { cfg_cells = Vec.filled<u32>(need_cfg, 0u32) }
+                        let scv: [u32] = cfg_cells.items.slice_mut(0u64, need_cfg)
+                        cr_cfg_session_render(config_ui, mut scv, mut cv, app.cols, total_rows)
                     } else {
-                        cr_handle_key(host, mut app, mut pt, pty_fd, ea, eb, ec, ed != 0u32, ev_now)
-                        input_dirty = true
-                        if app.want_config {
-                            app.want_config = false
-                            config_open = true
-                            cr_cfg_session_reset(mut config_ui, active_cfg)
-                            host.set_title(std.bytes.of_str("Crimson Config"))
-                            app.sel.active = false
-                            app.dragging = false
-                            app.dirty = true
-                            input_dirty = true
-                        }
+                        cr_build_cells(app, mut cv)
                     }
-                } else if ek == CR_EV_TEXT {
-                    if !config_open {
-                        let text: std.bytes.Bytes = std.bytes.Bytes.with_capacity(16u64)
-                        let bi: u64 = 0u64
-                        while bi < 16u64 {
-                            let word: u32 = ev_words.get(base + 5u64 + bi / 4u64)
-                            let shift: u32 = (bi % 4u64).to_u32() * 8u32
-                            let byte_v: u8 = ((word >> shift) & 0xFFu32).to_u8()
-                            if byte_v == 0u8 { break }
-                            text.push_byte(byte_v)
-                            bi += 1u64
-                        }
-                        if text.len() > 0u64 {
-                            cr_handle_text(mut app, mut pt, pty_fd, text.view_of(), ec, ev_now)
-                            input_dirty = true
-                        }
+                    let render_bg: u32 = if config_open { cr_cfg_session_backdrop(app.theme) } else { app.theme.bg.pack() }
+                    let t0: u64 = std.sys.Clock.now()
+                    let ok: u64 = host.render(
+                        cells.view_of(), app.cols, total_rows,
+                        app.cell_w, app.cell_h, app.pad_x, app.pad_y, render_bg, app.theme.cursor.pack(),
+                    )
+                    let t1: u64 = std.sys.Clock.now()
+                    if ok == 0u64 { app.dirty = true }
+                    has_presented = true
+                    last_present_ns = t1
+                    if trace_on {
+                        let build_us: u64 = if t0 >= tb0 { (t0 - tb0) / 1000u64 } else { 0u64 }
+                        let pres_us: u64 = if t1 >= t0 { (t1 - t0) / 1000u64 } else { 0u64 }
+                        let first_ms: u64 = if t1 >= t_boot { (t1 - t_boot) / 1_000_000u64 } else { 0u64 }
+                        cr_trace("frame build_us=$build_us render_us=$pres_us ok=$ok since_boot_ms=$first_ms cols=${app.cols} rows=${app.rows} tabs=${app.tabs.len()}")
                     }
-                } else if ek == CR_EV_MOUSEDOWN {
-                    if config_open {
-                        if ec == 1u32 {
-                            let (col, row) = cr_cell_at(app, ea, eb)
-                            let act: u32 = cr_cfg_session_mouse(mut config_ui, col, row, app.cols, app.rows)
-                            if (act & CR_CFG_ACT_CHANGED) != 0u32 {
-                                active_cfg = cr_cfg_session_config(config_ui)
-                                cr_apply_theme(mut app, mut pt, pty_fd, active_cfg)
+                    if close_after_render {
+                        open = false
+                        break
+                    }
+                }
+
+                // 4. Wait for input, a PTY wake, or the next deadline.
+                let now_wait: u64 = std.sys.Clock.now()
+                let still_dirty: bool = app.dirty || first_frame || input_dirty
+                let draw_now: bool = first_frame || !has_presented || input_dirty || now_wait >= last_present_ns + CR_FRAME_MIN_NS
+                let wait_ms0: u64 = if still_dirty && !draw_now {
+                    let due_ns: u64 = last_present_ns + CR_FRAME_MIN_NS
+                    let rem_ns: u64 = if due_ns > now_wait { due_ns - now_wait } else { 0u64 }
+                    let ms: u64 = (rem_ns + 999_999u64) / 1_000_000u64
+                    if ms < 1u64 { 1u64 } else { ms }
+                } else {
+                    let blink_rem: u64 = if next_blink_ns > now_wait { (next_blink_ns - now_wait + 999_999u64) / 1_000_000u64 } else { 0u64 }
+                    if blink_rem == 0u64 { 0u64 } else if blink_rem > CR_MAX_WAIT_MS { CR_MAX_WAIT_MS } else { blink_rem }
+                }
+                let poll_ms: u64 = if cfg_override { CR_MAX_WAIT_MS } else {
+                    let rem: u64 = if next_cfg_poll_ns > now_wait { next_cfg_poll_ns - now_wait } else { 0u64 }
+                    (rem + 999_999u64) / 1_000_000u64
+                }
+                let wait_ms: u64 = if poll_ms < wait_ms0 { poll_ms } else { wait_ms0 }
+                let evs: [u32] = std.buf.slice_mut<u32>(mut ev_words, 0u64, CR_EVENT_SLOTS * CR_EVENT_WORDS)
+                let count: u64 = host.wait_events(mut evs, wait_ms.to_u32())
+
+                // 5. Route host events.
+                let ei: u64 = 0u64
+                while ei < count && open {
+                    let base: u64 = ei * CR_EVENT_WORDS
+                    ei += 1u64
+                    let ek: u32 = ev_words.get(base)
+                    let ea: u32 = ev_words.get(base + 1u64)
+                    let eb: u32 = ev_words.get(base + 2u64)
+                    let ec: u32 = ev_words.get(base + 3u64)
+                    let ed: u32 = ev_words.get(base + 4u64)
+                    if trace_on { cr_trace("ev kind=$ek a=$ea b=$eb c=$ec d=$ed") }
+                    if ek == CR_EV_QUIT {
+                        if session_enabled { let _ = cr_session_save_app(app) }
+                        open = false
+                        break
+                    }
+                    let ev_now: u64 = std.sys.Clock.now()
+                    if ek == CR_EV_RESIZE {
+                        let w: u32 = ea
+                        let h: u32 = eb
+                        let new_cols: u64 = if w > CR_PAD_X * 2u32 { ((w - CR_PAD_X * 2u32) / app.cell_w).to_u64() } else { 1u64 }
+                        let new_view: u64 = if h > CR_PAD_Y * 2u32 { ((h - CR_PAD_Y * 2u32) / app.cell_h).to_u64() } else { 2u64 }
+                        let new_rows: u64 = if new_view > app.tab_bar_rows { new_view - app.tab_bar_rows } else { 1u64 }
+                        if new_cols != app.cols || new_rows != app.rows {
+                            app.cols = new_cols
+                            app.rows = new_rows
+                            let ri: u64 = 0u64
+                            while ri < app.tabs.len() {
+                                app.tabs[ri].sel.active = false
+                                app.tabs[ri].dragging = false
+                                app.tabs[ri].term.resize(new_rows, new_cols)
+                                cr_tab_drain_replies(mut app.tabs[ri])
+                                cr_pty_resize(app.tabs[ri].pt, new_rows, new_cols)
+                                ri += 1u64
                             }
                             app.dirty = true
                             input_dirty = true
                         }
-                    } else {
-                        cr_handle_mouse_down(mut app, mut pt, pty_fd, ea, eb, ec, ev_now)
-                        input_dirty = true
+                    } else if ek == CR_EV_KEYDOWN {
+                        if config_open {
+                            let act: u32 = cr_cfg_session_key(mut config_ui, ea, eb, ec)
+                            if (act & CR_CFG_ACT_CHANGED) != 0u32 {
+                                active_cfg = cr_cfg_session_config(config_ui)
+                                cr_apply_theme(mut app, active_cfg)
+                                if trace_on { cr_trace("config hot-reload mode=${cr_mode_name(active_cfg.mode)} scheme=${cr_scheme_name(active_cfg.scheme)}") }
+                            }
+                            if (act & CR_CFG_ACT_CLOSE) != 0u32 {
+                                config_open = false
+                                app.tabs[app.active].sel.active = false
+                                app.tabs[app.active].dragging = false
+                                app.cursor_on = true
+                                cursor_on = true
+                                next_blink_ns = ev_now + CR_BLINK_NS
+                                cr_update_window_title(host, app)
+                                cr_sync_title(host, mut app)
+                                app.dirty = true
+                            } else {
+                                app.dirty = true
+                            }
+                            input_dirty = true
+                        } else {
+                            let ctrl: bool = (ec & 2u32) != 0u32
+                            let shift: bool = (ec & 1u32) != 0u32
+                            let lower: u32 = if eb >= 65u32 && eb <= 90u32 { eb + 32u32 } else { eb }
+                            let handled = false
+                            if ctrl && shift && ea == 0u32 && lower == 116u32 {
+                                handled = true
+                                if app.tabs.len() < CR_MAX_TABS {
+                                    let cwd: str = cr_active_cwd(app)
+                                    if cr_app_add_tab(mut app, cmd_sink, cwd, true) {
+                                        cr_cmd_clear(mut app)
+                                        cr_update_window_title(host, app)
+                                        if session_enabled { let _ = cr_session_save_app(app) }
+                                        cursor_on = true
+                                        next_blink_ns = ev_now + CR_BLINK_NS
+                                        app.dirty = true
+                                        input_dirty = true
+                                    }
+                                }
+                            } else if ctrl && shift && ea == 0u32 && lower == 119u32 {
+                                handled = true
+                                if app.tabs.len() > 1u64 {
+                                    let _ = cr_app_drop_tab(mut app, cmd_sink, app.active, true)
+                                    cr_update_window_title(host, app)
+                                    if session_enabled { let _ = cr_session_save_app(app) }
+                                    cr_cmd_clear(mut app)
+                                    cursor_on = true
+                                    next_blink_ns = ev_now + CR_BLINK_NS
+                                    app.dirty = true
+                                    input_dirty = true
+                                } else {
+                                    if session_enabled { let _ = cr_session_save(CrSession {}) }
+                                    close_after_render = true
+                                    app.dirty = true
+                                    input_dirty = true
+                                }
+                            } else if ctrl && ea == 2u32 {
+                                handled = true
+                                if app.tabs.len() > 1u64 {
+                                    let n: u64 = app.tabs.len()
+                                    let cur: u64 = app.active
+                                    app.active = if shift { if cur == 0u64 { n - 1u64 } else { cur - 1u64 } } else { (cur + 1u64) % n }
+                                    cr_cmd_clear(mut app)
+                                    cr_update_window_title(host, app)
+                                    if session_enabled { let _ = cr_session_save_app(app) }
+                                    cursor_on = true
+                                    next_blink_ns = ev_now + CR_BLINK_NS
+                                    app.dirty = true
+                                    input_dirty = true
+                                }
+                            } else if ctrl && shift && ea == 0u32 && lower == 102u32 {
+                                handled = true
+                                cr_search_toggle(mut app)
+                                input_dirty = true
+                            }
+                            if !handled {
+                                if app.tabs[app.active].search.active {
+                                    let _ = cr_search_key(mut app, ea, eb, ec)
+                                    input_dirty = true
+                                } else {
+                                    cr_handle_key(host, mut app, ea, eb, ec, ed != 0u32, ev_now)
+                                    input_dirty = true
+                                    if app.want_config {
+                                        app.want_config = false
+                                        config_open = true
+                                        cr_cfg_session_reset(mut config_ui, active_cfg)
+                                        host.set_title(std.bytes.of_str("Crimson Config"))
+                                        app.tabs[app.active].sel.active = false
+                                        app.tabs[app.active].dragging = false
+                                        app.dirty = true
+                                        input_dirty = true
+                                    }
+                                }
+                            }
+                        }
+                    } else if ek == CR_EV_TEXT {
+                        if !config_open {
+                            let text: buf<u8> = std.buf.filled<u8>(16u64, 0u8)
+                            let txt: [u8] = std.buf.slice_mut<u8>(mut text, 0u64, 16u64)
+                            let bi: u64 = 0u64
+                            while bi < 16u64 {
+                                let word: u32 = ev_words.get(base + 5u64 + bi / 4u64)
+                                let shift_bits: u32 = (bi % 4u64).to_u32() * 8u32
+                                let byte_v: u8 = ((word >> shift_bits) & 0xFFu32).to_u8()
+                                if byte_v == 0u8 { break }
+                                txt[bi] = byte_v
+                                bi += 1u64
+                            }
+                            if bi > 0u64 {
+                                if app.tabs[app.active].search.active {
+                                    cr_search_text(mut app, txt[0u64..bi])
+                                } else {
+                                    cr_handle_text(mut app, txt[0u64..bi], ec, ev_now)
+                                }
+                                input_dirty = true
+                            }
+                        }
+                    } else if ek == CR_EV_MOUSEDOWN {
+                        let emods: u32 = ev_words.get(base + 5u64)
+                        let (vcol, vrow) = cr_view_cell_at(app, ea, eb)
+                        if config_open {
+                            if ec == 1u32 {
+                                let total_rows: u64 = app.rows + app.tab_bar_rows
+                                let act: u32 = cr_cfg_session_mouse(mut config_ui, vcol, vrow, app.cols, total_rows)
+                                if (act & CR_CFG_ACT_CHANGED) != 0u32 {
+                                    active_cfg = cr_cfg_session_config(config_ui)
+                                    cr_apply_theme(mut app, active_cfg)
+                                }
+                                app.dirty = true
+                                input_dirty = true
+                            }
+                        } else if vrow < app.tab_bar_rows {
+                            if ec == 1u32 {
+                                if cr_tab_index_at_col(app, vcol) is .Some(ti) {
+                                    if ti != app.active {
+                                        app.active = ti
+                                        cr_cmd_clear(mut app)
+                                        cr_update_window_title(host, app)
+                                        if session_enabled { let _ = cr_session_save_app(app) }
+                                        cursor_on = true
+                                        next_blink_ns = ev_now + CR_BLINK_NS
+                                        app.dirty = true
+                                        input_dirty = true
+                                    }
+                                }
+                            }
+                        } else {
+                            cr_handle_mouse_down(mut app, ea, eb, ec, (emods & 2u32) != 0u32, ev_now)
+                            input_dirty = true
+                        }
+                    } else if ek == CR_EV_MOUSEMOVE {
+                        if !config_open {
+                            cr_handle_mouse_move(mut app, ea, eb, ec != 0u32, ev_now)
+                            input_dirty = true
+                        }
+                    } else if ek == CR_EV_MOUSEUP {
+                        if !config_open {
+                            cr_handle_mouse_up(mut app, ea, eb, ec)
+                            input_dirty = true
+                        }
+                    } else if ek == CR_EV_WHEEL {
+                        if !config_open {
+                            cr_handle_wheel(mut app, ea.to_i32(), eb.to_i32(), ev_now)
+                            input_dirty = true
+                        }
+                    } else if ek == CR_EV_FOCUS {
+                        app.focused = ea != 0u32
+                        if app.focused {
+                            cursor_on = true
+                            next_blink_ns = ev_now + CR_BLINK_NS
+                        } else {
+                            cursor_on = true
+                        }
+                        app.dirty = true
                     }
-                } else if ek == CR_EV_MOUSEMOVE {
-                    if !config_open {
-                        cr_handle_mouse_move(mut app, mut pt, pty_fd, ea, eb, ec != 0u32, ev_now)
-                        input_dirty = true
-                    }
-                } else if ek == CR_EV_MOUSEUP {
-                    if !config_open {
-                        cr_handle_mouse_up(mut app, mut pt, pty_fd, ea, eb, ec)
-                        input_dirty = true
-                    }
-                } else if ek == CR_EV_WHEEL {
-                    if !config_open {
-                        cr_handle_wheel(mut app, mut pt, pty_fd, ea.to_i32(), eb.to_i32(), ev_now)
-                        input_dirty = true
-                    }
-                } else if ek == CR_EV_FOCUS {
-                    app.focused = ea != 0u32
-                    if app.focused {
-                        cursor_on = true
-                        next_blink_ns = ev_now + CR_BLINK_NS
-                    } else {
-                        cursor_on = true
-                    }
-                    app.dirty = true
                 }
             }
-            let _ = rows_now
-            let _ = cols_now
-            let _ = actions
-        }
 
-        stop.with(|a: std.sync.Atomic<u32>| -> () { a.store(1u32, std.sync.Ordering.Release) })
-        let _ = pt.kill_and_close()
-        std.tasks.Task.join_ok(move worker)
-    }
+            stop.with(|a: std.sync.Atomic<u32>| -> () { a.store(1u32, std.sync.Ordering.Release) })
+            cr_app_dispose(move app)
+            std.tasks.Task.join_ok(move worker)
+        }
+        0u8
+    })
 
     std.sync.Sink.release<Vec<u8>>(move sink)
     std.sync.Channel.release<Vec<u8>>(move ch_out)
+    std.sync.Sink.release<Vec<u8>>(move cmd_sink)
+    std.sync.Channel.release<Vec<u8>>(move cmd_ch)
     std.sync.Shared.release_atomic<u32>(move stop)
     std.sync.Shared.release_atomic<u32>(move wake_pending)
     let _ = host.close()
@@ -1568,13 +2386,13 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 }
 
 // ---------------------------------------------------------------------------
-// Entry point
+// Entry point dispatch
 // ---------------------------------------------------------------------------
 
 priv fn cr_run(args: CrArgs) -> u8
     needs {
         std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, HostWake, WinPty, pty.PtySys, std.tasks.Tasks,
-        std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio,
+        std.os.Libc, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio,
     }
 {
     if args.error is .Some(msg) {

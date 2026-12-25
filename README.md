@@ -59,7 +59,7 @@ PTY master ──▶ worker.blood (cr_pty_reader) ──▶ unbounded channel �
   the Crimson palette (ANSI 16, 256-color cube, truecolor, reverse, dim, selection tint, cursor)
   and writes four `u32` words per cell.
 - **Host layer in Blood.** `host.blood` opens the SDL2 window, translates SDL events, loads the
-  FreeType faces, rasterizes glyphs into a 2048×1024 R8 atlas with an 8192-entry cache, merges
+  FreeType faces, rasterizes glyphs into a 2048×512 R8 atlas with a 4096-entry cache, merges
   equal `bg` cells into horizontal runs, and writes triangles directly into mapped Vulkan vertex
   memory (`std.ffi.MutPtr<CrVertex>.write_at`). It adds solid quads for underline/double-underline,
   strike, overline and bar/underline cursor accents. Each frame is a single render pass and a
@@ -116,9 +116,10 @@ This is a new terminal written in a language that is itself new and early:
 - **Port parity was checked here.** During the migration, the pure-Blood host produced
   pixel-identical offscreen renders to the previous C host for the same PTY command and DSR query
   test, and the fullscreen toggle regression produced only `ok=1` frames.
-- **What is checked here:** `blood check`, 19 `blood test` cases (including PNG CRC32, key/mod
+- **What is checked here:** `blood check`, 22 `blood test` cases (including PNG CRC32, key/mod
   mapping, GPU ABI struct sizes, contrast of all sixteen themes, config parsing, command-buffer
-  interception, embedded overlay rendering and headless config-session save/mouse/key behavior),
+  interception, embedded overlay rendering, session parsing, URL detection and headless
+  config-session save/mouse/key behavior),
   `blood lint` (our files clean), `./build.sh`, offscreen `--screenshot` renders through Vulkan,
   `crimson-config` headless rendering, hidden-window PTY auto-close and live config hot-reload
   tests (`CRIMSON_TEST_HIDDEN=1`), DSR reply handling, fullscreen toggling on KDE Wayland /
@@ -191,9 +192,23 @@ crimson-config --screenshot out.png --mode light --scheme ocean
 - Mouse wheel scrolls the 2,000-line scrollback; **Shift+PageUp/PageDown** scroll by page.
   Typing snaps back to the bottom.
 - **F11** toggles fullscreen (the window manager's fullscreen button / shortcut works too).
+- **Tabs:** **Ctrl+Shift+T** opens a new tab (up to 8), **Ctrl+Shift+W** closes the active tab,
+  **Ctrl+Tab / Ctrl+Shift+Tab** cycle tabs, and the top strip is clickable. The worker thread is
+  shared across tabs and only the active tab triggers redraws for background output.
+- **Session restore:** normal shell sessions save the open tabs, their working directories (OSC 7)
+  and the active tab under `$CRIMSON_SESSION` or `$XDG_STATE_HOME/crimson/session` (default
+  `~/.local/state/crimson/session`). Startup restores them; `CRIMSON_NO_SESSION=1`, `--cmd` and
+  `--dir` start clean.
+- **Scrollback search:** **Ctrl+Shift+F** opens the bottom search bar; type to search history
+  (bounded to 2,048 matches to keep memory flat), **Enter / Shift+Enter** jump between matches
+  with highlighted rows, and **Esc** closes.
+- **Hyperlinks:** **Ctrl+Click** opens OSC 8 hyperlinks or plain `http(s)://`, `file://` and
+  `mailto:` URLs using `xdg-open` on Linux or `open` on macOS.
 - Typing `crimson-config` (or `crimson config`) at the Crimson prompt switches the **current**
-  window to the graphical theme selector; close it with Enter/Esc to return to the same shell.
-- Typing `exit` (or any shell exit) closes the Crimson window automatically.
+  window to the embedded theme selector; close it with Enter/Esc to return to the same shell.
+  Running `crimson-config` from another terminal is refused: it is a Crimson-confined command.
+  `crimson-config --screenshot <png>` remains as a headless development renderer.
+- Typing `exit` (or any shell exit) closes the active tab/window automatically.
 - The window title follows OSC 0/2 from the shell.
 - Apps that enable mouse tracking receive left-button press/release, drag motion and wheel reports
   from `pkg/vt`'s encoder.
@@ -220,25 +235,27 @@ palette decouples brand red accents from body ink and checks every palette's con
   the 16 ANSI colors.
 
 `crimson-config` is a built-in alias for `crimson config` (installed as a symlink by `./build.sh`,
-or use a shell alias). Typing `crimson-config` in the Crimson terminal switches the existing window
-to the pure-Blood selector (rendered by the same SDL2/FreeType/GPU host, centered over the current
-grid and with the window title temporarily switched to Crimson Config); running the command from
-outside Crimson opens the standalone selector window. Both views have mode cards, scheme cards, a
-live terminal preview with ANSI swatches and a contrast report. Click cards or use **←/→** to
-choose, **↑/↓** or **Tab** to switch rows, **R** to reset to Dark/Crimson, **Enter** to save and
-close, and **Esc** to close. Every change saves immediately to `$CRIMSON_CONFIG` if set, else
+or use a shell alias), **confined to Crimson**: typing `crimson-config` in a Crimson terminal
+switches the existing window to the pure-Blood selector (rendered by the same SDL2/FreeType/GPU
+host, centered over the current grid and with the window title temporarily switched to Crimson
+Config). Invoking `crimson-config` from any other terminal is refused with a clear message; it
+never opens a standalone selector window. `--screenshot <png>` remains as a headless
+development/testing renderer. The embedded selector has mode cards, scheme cards, a live terminal
+preview with ANSI swatches and a contrast report. Click cards or use **←/→** to choose, **↑/↓** or
+**Tab** to switch rows, **R** to reset to Dark/Crimson, **Enter** to save and close, and **Esc** to
+close. Every change saves immediately to `$CRIMSON_CONFIG` if set, else
 `$XDG_CONFIG_HOME/crimson/config`, else `~/.config/crimson/config`, and running Crimson windows
-hot-reload the change in real time (the config file is checked four times a second). `--mode` and
-`--scheme` override the saved file for one invocation, and `crimson-config --screenshot <png>`
-renders the selector headlessly.
+hot-reload the change in real time (the config file is checked twice a second; embedded changes
+apply instantly). `--mode` and `--scheme` override the saved file for one invocation.
 
 ## Source layout
 
 | File | Role |
 |---|---|
-| `main.blood` | CLI, cell-grid builder (`cr_build_cells`), input handling, reply draining, render loop, headless capture |
-| `worker.blood` | `cr_pty_reader`: background POSIX PTY reader (fd) or Windows ConPTY pipe reader (HANDLE) → unbounded channel + coalesced SDL wake |
-| `config.blood` | Config path/load/save (`CRIMSON_CONFIG`, XDG, HOME), standalone and embedded (`CrCfgSession`) `crimson-config` cell-grid UI, input loop and headless render |
+| `main.blood` | CLI, tabs/session/search/hyperlinks, cell-grid builder (`cr_build_cells`), input handling, reply draining, render loop, headless capture |
+| `worker.blood` | `cr_pty_reader`: one shared worker for up to 8 tabs (POSIX `poll(2)` over all fds, Windows ConPTY handles), tagged chunks → unbounded channel + coalesced SDL wake |
+| `config.blood` | Config path/load/save (`CRIMSON_CONFIG`, XDG, HOME), embedded (`CrCfgSession`) `crimson-config` cell-grid UI, keyboard/mouse handlers and headless `--screenshot` render |
+| `session.blood` | Lightweight session file (`active`, per-tab cwd) load/save and parsing for tab restore |
 | `theme.blood` | Modes, schemes, palettes, contrast math, config text parse/format, `0xRRGGBB` packing, color mixing, xterm-256 resolution |
 | `theme_tests.blood` | Theme contrast, palette, config parsing, CLI parsing, title sanitizing and demo-text tests |
 | `host.blood` | `NativeHost`: SDL2 window/events/clipboard, FreeType glyph atlas + cache, quad builder, PNG writer, platform GPU dispatch, `HostWakeLive` |
@@ -292,9 +309,11 @@ renders the selector headlessly.
   palette live without a restart. The selector is also embedded in the current terminal window, so
   switching modes does not spawn another process or window.
 - **Memory and latency.** Scrollback is capped at 2,000 lines (~1.7 MB worst case at 100 columns),
-  the glyph atlas is 2 MB (2048×1024) with an 8,192-entry glyph cache, and PTY batches start at a
-  smaller 4 KiB buffer instead of allocating 64 KiB per burst; in-window config changes skip the
-  cursor-blink redraw and apply the palette directly.
+  the glyph atlas is 1 MB (2048×512) with a 4,096-entry glyph cache, and PTY batches start at a
+  smaller 4 KiB buffer instead of allocating 64 KiB per burst; cold scrollback pages are
+  compressed periodically and free heap pages are returned with `std.mem.trim_heap`. The shared
+  PTY worker polls all tab fds in one `poll(2)` with a 150 ms command timeout, config polling is
+  2 Hz, and in-window config changes skip cursor-blink redraws and apply the palette directly.
 - **Compatibility.** Cursor blink, fullscreen (F11), resize reflow via `pkg/vt`, OSC 133 prompt
   marks (parsed by `pkg/vt`; no jump UI yet), and Kitty keyboard flags sent to the PTY are
   supported. Kitty graphics/image protocols are parsed by `pkg/vt` but not yet rendered natively.

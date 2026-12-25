@@ -253,3 +253,28 @@ test "config session keyboard and mouse save immediately and Enter closes" {
         assert (actesc & CR_CFG_ACT_CLOSE) != 0u32
     }
 }
+
+test "session text round-trips tabs and active index" {
+    let s = CrSession { tabs: ["/tmp", "/home/u"].to_vec(), active: 1u64 }
+    assert cr_session_text(s) == "active=1\ntab=/tmp\ntab=/home/u\n"
+    let back = cr_session_parse("# session\nactive=1\ntab=/tmp\ntab=/home/u\n")
+    assert back.active == 1u64
+    assert back.tabs.len() == 2u64
+    assert back.tabs[0u64] == "/tmp" && back.tabs[1u64] == "/home/u"
+    let clamp = cr_session_parse("active=9\ntab=/a\ntab=/b\n")
+    assert clamp.active == 1u64
+}
+
+test "cwd cleanup strips file URIs and percent escapes" {
+    assert cr_clean_cwd("file:///tmp/my%20dir") == "/tmp/my dir"
+    assert cr_clean_cwd("file://localhost/tmp") == "/tmp"
+    assert cr_clean_cwd("/plain/path") == "/plain/path"
+}
+
+test "url detection trims punctuation and rejects non-links" {
+    let row = "see https://example.com/a?b=1, ok"
+    assert cr_url_at(row, 10u64) == .Some("https://example.com/a?b=1")
+    assert cr_url_at("no link here", 3u64) is .None
+    assert cr_search_drop_last("abc") == "ab"
+    assert cr_search_drop_last("") == ""
+}

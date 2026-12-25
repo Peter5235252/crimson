@@ -1,16 +1,27 @@
-/// Background PTY reader thread. It owns no terminal state: it polls the PTY master descriptor,
-/// drains whatever is readable into one chunk, hands the chunk to the UI thread through an
-/// unbounded channel, and wakes `Window.poll` with `blood_ui_post_event`.
+/// Background PTY reader thread. One worker serves up to 8 tabs: it polls all master fds
+/// (POSIX) or PeekNamedPipe handles (Windows), tags every chunk with its tab id, and wakes
+/// the UI through a coalesced SDL event. Commands (add/remove tab) arrive through a channel.
 namespace crimson
 
-
 priv const cr_READ_CHUNK: u64 = 65_536u64
-priv const cr_POLL_TIMEOUT_MS: i32 = 50i32
+priv const cr_POLL_TIMEOUT_MS: i32 = 150i32
+priv const cr_MAX_WORKER_TABS: u64 = 8u64
+priv const cr_CMD_LEN: u64 = 17u64
 
-/// Posts one wake for the current burst. `wake_pending` coalesces repeated batches: while a
-/// posted wake is still unconsumed the reader does not enqueue another inbox event. The UI thread
-/// clears the flag *before* draining the channel, so a batch pushed after its last `try_recv`
-/// always posts a fresh wake (no lost wakeups).
+priv fn cr_le_u32(b: [u8], off: u64) -> u32 {
+    if off + 4u64 > b.len() { return 0u32 }
+    b[off].to_u32() | (b[off + 1u64].to_u32() << 8u32) | (b[off + 2u64].to_u32() << 16u32) | (b[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn cr_le_i32(b: [u8], off: u64) -> i32 {
+    cr_le_u32(b, off).to_i32()
+}
+
+priv fn cr_le_u64(b: [u8], off: u64) -> u64 {
+    if off + 8u64 > b.len() { return 0u64 }
+    cr_le_u32(b, off).to_u64() | (cr_le_u32(b, off + 4u64).to_u64() << 32u64)
+}
+
 priv fn cr_wake_ui(wake_pending: view std.sync.Shared<std.sync.Atomic<u32>>) needs { HostWake } {
     let post: bool = wake_pending.with(|a: std.sync.Atomic<u32>| -> bool {
         let (_, swapped) = a.compare_exchange(0u32, 1u32, std.sync.Ordering.AcqRel, std.sync.Ordering.Acquire)
@@ -27,48 +38,153 @@ priv fn cr_stop_requested(stop: view std.sync.Shared<std.sync.Atomic<u32>>) -> b
     })
 }
 
-/// Reads the PTY until EOF or shutdown. An empty chunk is the EOF sentinel for the UI thread.
+/// Reads the worker's add/remove command channel without blocking.
+/// Commands are 17 bytes: kind (0=add, 1=remove), tab u32 LE, fd i32 LE, win u64 LE.
+priv fn cr_worker_cmds(
+    mut rx: std.sync.Receiver<Vec<u8>>,
+    mut fds: [i32; 8],
+    mut wins: [u64; 8],
+    mut tabs: [u32; 8],
+    mut used: [bool; 8],
+    count: u64,
+) -> u64 {
+    let c: u64 = count
+    let more = true
+    while more {
+        match rx.try_recv() {
+            .Ok(msg) => {
+                let b: [u8] = msg.view_of()
+                if b.len() >= cr_CMD_LEN {
+                    let kind: u8 = b[0]
+                    let tab: u32 = cr_le_u32(b, 1u64)
+                    let fd: i32 = cr_le_i32(b, 5u64)
+                    let win: u64 = cr_le_u64(b, 9u64)
+                    if kind == 0u8 {
+                        // Replace a stale slot with the same fd/handle or take a free slot.
+                        let mut_idx: u64 = 0u64
+                        let free: u64 = 0u64
+                        let has_free: bool = false
+                        let i: u64 = 0u64
+                        while i < 8u64 {
+                            if used[i] {
+                                if (fd >= 0i32 && fds[i] == fd) || (win != 0u64 && wins[i] == win) {
+                                    mut_idx = i
+                                    break
+                                }
+                            } else if !has_free {
+                                has_free = true
+                                free = i
+                            }
+                            i += 1u64
+                        }
+                        if i == 8u64 && has_free { mut_idx = free }
+                        if i == 8u64 && !has_free { continue }
+                        if !used[mut_idx] { c += 1u64 }
+                        used[mut_idx] = true
+                        fds[mut_idx] = fd
+                        wins[mut_idx] = win
+                        tabs[mut_idx] = tab
+                        continue
+                    } else if kind == 1u8 {
+                        let i: u64 = 0u64
+                        while i < 8u64 {
+                            if used[i] && tabs[i] == tab {
+                                used[i] = false
+                                fds[i] = 0i32
+                                wins[i] = 0u64
+                                if c > 0u64 { c -= 1u64 }
+                                break
+                            }
+                            i += 1u64
+                        }
+                    }
+                }
+            }
+            .Err(.Empty) => more = false,
+            .Err(.Closed) => more = false,
+        }
+    }
+    c
+}
+
+priv fn cr_send_chunk(move sink: std.sync.Sink<Vec<u8>>, tab: u32, payload: [u8], eof: bool) -> bool {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4u64 + payload.len())
+    out.push_u32_le(tab)
+    if payload.len() > 0u64 { out.push_bytes(payload) }
+    let _ = eof
+    let ok: bool = match sink.try_send(out.into_vec()) {
+        .Ok(()) => true,
+        .Err(_) => false,
+    }
+    std.sync.Sink.release<Vec<u8>>(move sink)
+    ok
+}
+
 priv fn cr_pty_reader(
-    fd: i32,
-    win_handle: u64,
+    initial_tab: u32,
+    initial_fd: i32,
+    initial_win: u64,
+    move cmd_rx: std.sync.Receiver<Vec<u8>>,
     move sink: std.sync.Sink<Vec<u8>>,
     move stop: std.sync.Shared<std.sync.Atomic<u32>>,
     move wake_pending: std.sync.Shared<std.sync.Atomic<u32>>,
 ) needs { HostWake, WinPty, std.os.Libc, Crt, std.Unsafe } {
     match std.os.target() {
-        .Windows => cr_pty_reader_win(win_handle, move sink, move stop, move wake_pending),
-        .Linux => cr_pty_reader_posix(fd, move sink, move stop, move wake_pending),
-        .MacOs => cr_pty_reader_posix(fd, move sink, move stop, move wake_pending),
-        .Wasm => cr_pty_reader_posix(fd, move sink, move stop, move wake_pending),
+        .Windows => cr_pty_reader_win(initial_tab, initial_win, move cmd_rx, move sink, move stop, move wake_pending),
+        .Linux => cr_pty_reader_posix(initial_tab, initial_fd, move cmd_rx, move sink, move stop, move wake_pending),
+        .MacOs => cr_pty_reader_posix(initial_tab, initial_fd, move cmd_rx, move sink, move stop, move wake_pending),
+        .Wasm => cr_pty_reader_posix(initial_tab, initial_fd, move cmd_rx, move sink, move stop, move wake_pending),
     }
 }
 
 priv fn cr_pty_reader_posix(
-    fd: i32,
+    initial_tab: u32,
+    initial_fd: i32,
+    move cmd_rx: std.sync.Receiver<Vec<u8>>,
     move sink: std.sync.Sink<Vec<u8>>,
     move stop: std.sync.Shared<std.sync.Atomic<u32>>,
     move wake_pending: std.sync.Shared<std.sync.Atomic<u32>>,
 ) needs { HostWake, std.os.Libc } {
+    defer std.sync.Receiver.release<Vec<u8>>(move cmd_rx)
     defer std.sync.Shared.release_atomic<u32>(move stop)
     defer std.sync.Shared.release_atomic<u32>(move wake_pending)
     defer std.sync.Sink.release<Vec<u8>>(move sink)
     if std.os.target() is .Windows {
-        let _ = fd
+        let _ = initial_tab
+        let _ = initial_fd
         let _ = sink.try_send(Vec.new<u8>())
         cr_wake_ui(wake_pending)
         return ()
     }
-    if fd < 0i32 {
-        let _ = sink.try_send(Vec.new<u8>())
-        cr_wake_ui(wake_pending)
-        return ()
+    let fds: [i32; 8] = [0i32; 8]
+    let wins: [u64; 8] = [0u64; 8]
+    let tabs: [u32; 8] = [0u32; 8]
+    let used: [bool; 8] = [false; 8]
+    let count: u64 = 0u64
+    if initial_fd >= 0i32 {
+        fds[0] = initial_fd
+        tabs[0] = initial_tab
+        used[0] = true
+        count = 1u64
     }
     let scratch: buf<u8> = std.buf.filled<u8>(cr_READ_CHUNK, 0u8)
     let running = true
     while running && !cr_stop_requested(stop) {
-        let fds = std.os.poll_batch(fd, std.os.POLLIN)
+        count = cr_worker_cmds(mut cmd_rx, mut fds, mut wins, mut tabs, mut used, count)
+        let batch: std.os.PollBatch = std.os.PollBatch { items: [std.os.PollFd { fd: 0i32, events: 0i16, revents: 0i16 }; 16] }
+        let slot_of: [u64; 8] = [0u64; 8]
+        let pid: u64 = 0u64
+        let j: u64 = 0u64
+        while j < 8u64 {
+            if used[j] && fds[j] > 0i32 {
+                batch.items[pid] = std.os.PollFd { fd: fds[j], events: std.os.POLLIN, revents: 0i16 }
+                slot_of[pid] = j
+                pid += 1u64
+            }
+            j += 1u64
+        }
         let ready: i32 = try {
-            std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(1u64), cr_POLL_TIMEOUT_MS)?
+            std.os.Libc.poll(mut batch, std.ffi.CNfds.from_u64(if pid > 0u64 { pid } else { 1u64 }), cr_POLL_TIMEOUT_MS)?
         } catch {
             std.os.Errno { code } => if code == std.os.EINTR { 0i32 } else { -1i32 },
         }
@@ -76,84 +192,93 @@ priv fn cr_pty_reader_posix(
             running = false
             continue
         }
-        if ready == 0i32 {
-            continue
-        }
-        let out: Vec<u8> = Vec.with_capacity<u8>(4096u64)
-        let eof = false
-        let again = true
-        while again {
-            let res: Result<u64, i32> = try {
-                let raw_n: i64 = {
-                    let dst: [u8] = std.buf.slice_mut<u8>(mut scratch, 0u64, cr_READ_CHUNK)
-                    std.os.Libc.read(fd, mut dst)?
-                }
-                .Ok(if raw_n <= 0i64 { 0u64 } else { raw_n.to_u64() })
-            } catch {
-                std.os.Errno { code } => .Err(code),
-            }
-            match res {
-                .Ok(n) => {
-                    if n == 0u64 {
-                        eof = true
-                        again = false
-                    } else {
-                        if out.len() >= cr_READ_CHUNK * 8u64 {
-                            // Bound one batch; the next loop iteration picks up the rest.
-                            again = false
-                        } else {
-                            out.push_bytes(std.buf.slice<u8>(scratch, 0u64, n))
+        if ready == 0i32 { continue }
+        let pi: u64 = 0u64
+        while pi < pid && running {
+            let rev: i16 = batch.items[pi].revents
+            if rev != 0i16 && (rev & (std.os.POLLIN | std.os.POLLERR | std.os.POLLHUP)) != 0i16 {
+                let slot: u64 = slot_of[pi]
+                if used[slot] {
+                    let tab_id: u32 = tabs[slot]
+                    let fd: i32 = fds[slot]
+                    let out: Vec<u8> = Vec.with_capacity<u8>(4096u64)
+                    let eof = false
+                    let again = true
+                    while again {
+                        let res: Result<u64, i32> = try {
+                            let raw_n: i64 = {
+                                let dst: [u8] = std.buf.slice_mut<u8>(mut scratch, 0u64, cr_READ_CHUNK)
+                                std.os.Libc.read(fd, mut dst)?
+                            }
+                            .Ok(if raw_n <= 0i64 { 0u64 } else { raw_n.to_u64() })
+                        } catch {
+                            std.os.Errno { code } => .Err(code),
+                        }
+                        match res {
+                            .Ok(n) => {
+                                if n == 0u64 {
+                                    eof = true
+                                    again = false
+                                } else {
+                                    if out.len() >= cr_READ_CHUNK * 8u64 {
+                                        again = false
+                                    } else {
+                                        out.push_bytes(std.buf.slice<u8>(scratch, 0u64, n))
+                                    }
+                                }
+                            }
+                            .Err(code) => {
+                                if code == std.os.EINTR {
+                                    continue
+                                } else if code == std.os.EAGAIN {
+                                    again = false
+                                } else {
+                                    eof = true
+                                    again = false
+                                }
+                            }
                         }
                     }
-                }
-                .Err(code) => {
-                    if code == std.os.EINTR {
-                        continue
-                    } else if code == std.os.EAGAIN {
-                        again = false
-                    } else if code == std.os.EIO {
-                        eof = true
-                        again = false
-                    } else {
-                        eof = true
-                        again = false
+                    if out.len() > 0u64 {
+                        let sent: bool = cr_send_chunk(sink.share(), tab_id, out.view_of(), false)
+                        if sent { cr_wake_ui(wake_pending) } else { running = false }
+                    }
+                    if eof {
+                        let sent_eof: bool = cr_send_chunk(sink.share(), tab_id, [], true)
+                        if sent_eof { cr_wake_ui(wake_pending) }
+                        used[slot] = false
+                        fds[slot] = 0i32
+                        if count > 0u64 { count -= 1u64 }
                     }
                 }
             }
-        }
-        let sent: bool = false
-        if out.len() > 0u64 {
-            match sink.try_send(out) {
-                .Ok(()) => { sent = true }
-                .Err(_) => { running = false }
-            }
-        }
-        if eof {
-            let _ = sink.try_send(Vec.new<u8>())
-            cr_wake_ui(wake_pending)
-            running = false
-        } else if sent {
-            cr_wake_ui(wake_pending)
+            pi += 1u64
         }
     }
 }
 
-/// Windows ConPTY output pipe reader: PeekNamedPipe + ReadFile on the raw output HANDLE from
-/// pty.WaitHandle.WindowsPipe. Runs in the worker thread while the UI thread owns pty.Pty for
-/// input/resize/close; the pipe is drained non-blockingly in small batches.
 priv fn cr_pty_reader_win(
-    win_handle: u64,
+    initial_tab: u32,
+    initial_win: u64,
+    move cmd_rx: std.sync.Receiver<Vec<u8>>,
     move sink: std.sync.Sink<Vec<u8>>,
     move stop: std.sync.Shared<std.sync.Atomic<u32>>,
     move wake_pending: std.sync.Shared<std.sync.Atomic<u32>>,
 ) needs { WinPty, HostWake, Crt, std.Unsafe } {
+    defer std.sync.Receiver.release<Vec<u8>>(move cmd_rx)
     defer std.sync.Shared.release_atomic<u32>(move stop)
     defer std.sync.Shared.release_atomic<u32>(move wake_pending)
     defer std.sync.Sink.release<Vec<u8>>(move sink)
-    if win_handle == 0u64 {
-        let _ = sink.try_send(Vec.new<u8>())
-        cr_wake_ui(wake_pending)
-        return ()
+    let fds: [i32; 8] = [0i32; 8]
+    let wins: [u64; 8] = [0u64; 8]
+    let tabs: [u32; 8] = [0u32; 8]
+    let used: [bool; 8] = [false; 8]
+    let count: u64 = 0u64
+    if initial_win != 0u64 {
+        wins[0] = initial_win
+        tabs[0] = initial_tab
+        used[0] = true
+        count = 1u64
     }
     let buf: u64 = raw_alloc(cr_READ_CHUNK)
     if buf == 0u64 {
@@ -176,41 +301,51 @@ priv fn cr_pty_reader_win(
     let running = true
     let capacity: u32 = cr_READ_CHUNK.to_u32()
     while running && !cr_stop_requested(stop) {
-        raw_put_u32(avail_slot, 0u32)
-        raw_put_u32(read_slot, 0u32)
-        let peeked: i32 = WinPty.peek_named_pipe(win_handle, 0u64, 0u32, 0u64, avail_slot, 0u64)
-        if peeked == 0i32 {
-            let _ = sink.try_send(Vec.new<u8>())
-            cr_wake_ui(wake_pending)
-            running = false
-            continue
+        count = cr_worker_cmds(mut cmd_rx, mut fds, mut wins, mut tabs, mut used, count)
+        let any: bool = false
+        let i: u64 = 0u64
+        while i < 8u64 && running {
+            if used[i] && wins[i] != 0u64 {
+                any = true
+                let h: u64 = wins[i]
+                let tab_id: u32 = tabs[i]
+                raw_put_u32(avail_slot, 0u32)
+                raw_put_u32(read_slot, 0u32)
+                let peeked: i32 = WinPty.peek_named_pipe(h, 0u64, 0u32, 0u64, avail_slot, 0u64)
+                if peeked == 0i32 {
+                    let _ = cr_send_chunk(sink.share(), tab_id, [], true)
+                    cr_wake_ui(wake_pending)
+                    used[i] = false
+                    wins[i] = 0u64
+                    if count > 0u64 { count -= 1u64 }
+                    continue
+                }
+                let avail: u32 = raw_u32(avail_slot)
+                if avail > 0u32 {
+                    let want: u32 = if avail > capacity { capacity } else { avail }
+                    let rok: i32 = WinPty.read_file(h, buf, want, read_slot, 0u64)
+                    if rok == 0i32 {
+                        let _ = cr_send_chunk(sink.share(), tab_id, [], true)
+                        cr_wake_ui(wake_pending)
+                        used[i] = false
+                        wins[i] = 0u64
+                        if count > 0u64 { count -= 1u64 }
+                    } else {
+                        let n: u32 = raw_u32(read_slot)
+                        if n > 0u32 {
+                            let chunk: Vec<u8> = raw_load_vec(buf, n.to_u64())
+                            let sent: bool = cr_send_chunk(sink.share(), tab_id, chunk.view_of(), false)
+                            if sent { cr_wake_ui(wake_pending) } else { running = false }
+                        }
+                    }
+                }
+            }
+            i += 1u64
         }
-        let avail: u32 = raw_u32(avail_slot)
-        if avail == 0u32 {
+        if !any {
+            WinPty.sleep(15u32)
+        } else {
             WinPty.sleep(5u32)
-            continue
-        }
-        let want: u32 = if avail > capacity { capacity } else { avail }
-        let rok: i32 = WinPty.read_file(win_handle, buf, want, read_slot, 0u64)
-        if rok == 0i32 {
-            let _ = sink.try_send(Vec.new<u8>())
-            cr_wake_ui(wake_pending)
-            running = false
-            continue
-        }
-        let n: u32 = raw_u32(read_slot)
-        if n == 0u32 {
-            WinPty.sleep(2u32)
-            continue
-        }
-        let chunk: Vec<u8> = raw_load_vec(buf, n.to_u64())
-        let sent: bool = false
-        match sink.try_send(chunk) {
-            .Ok(()) => { sent = true }
-            .Err(_) => { running = false }
-        }
-        if sent {
-            cr_wake_ui(wake_pending)
         }
     }
 }

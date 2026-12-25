@@ -1,0 +1,112 @@
+/// Lightweight session state: open tab working directories and the active tab index.
+/// Stored as `active=<n>` plus one `tab=<cwd>` line per restored tab.
+namespace crimson
+
+pub struct CrSession {
+    pub tabs: Vec<str> = Vec.new<str>(),
+    pub active: u64 = 0u64,
+}
+
+pub fn cr_session_path() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("CRIMSON_SESSION") is .Some(v) {
+        let t: str = v.trim()
+        if t.len() > 0u64 { return .Some(t.clone()) }
+    }
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(x) {
+        let t: str = x.trim()
+        if t.len() > 0u64 { return .Some(std.path.join(t, "crimson/session")) }
+    }
+    if std.sys.Env.var("HOME") is .Some(h) {
+        let t: str = h.trim()
+        if t.len() > 0u64 { return .Some(std.path.join(t, ".local/state/crimson/session")) }
+    }
+    if std.sys.Env.var("USERPROFILE") is .Some(h) {
+        let t: str = h.trim()
+        if t.len() > 0u64 { return .Some(std.path.join(t, ".local/state/crimson/session")) }
+    }
+    if std.sys.Env.var("APPDATA") is .Some(a) {
+        let t: str = a.trim()
+        if t.len() > 0u64 { return .Some(std.path.join(t, "crimson/session")) }
+    }
+    .None
+}
+
+pub fn cr_session_text(s: CrSession) -> str {
+    let out: str = std.text.with_capacity(256u64)
+    out.push("active=")
+    std.text.push_u64(mut out, s.active)
+    out.push("\n")
+    let i: u64 = 0u64
+    while i < s.tabs.len() {
+        out.push("tab=")
+        out.push(s.tabs[i].trim())
+        out.push("\n")
+        i += 1u64
+    }
+    out
+}
+
+pub fn cr_session_parse(text: str) -> CrSession {
+    let s: CrSession = CrSession {}
+    let active: u64 = 0u64
+    let has_active: bool = false
+    for line in text.lines() {
+        let t: str = line.trim()
+        if t.len() == 0u64 || t.byte(0u64) == 35u8 { continue }
+        if t.starts_with("active=") {
+            let v: str = t[7u64..t.len()].trim()
+            let parsed: Option<u64> = try {
+                .Some(std.num.parse_u64(v)?)
+            } catch {
+                std.Malformed { .. } => .None,
+                std.Overflow { .. } => .None,
+            }
+            if parsed is .Some(n) {
+                active = n
+                has_active = true
+            }
+        } else if t.starts_with("tab=") {
+            let p: str = t[4u64..t.len()].trim()
+            if p.len() > 0u64 && s.tabs.len() < 8u64 {
+                s.tabs.push(p.clone())
+            }
+        }
+    }
+    if has_active { s.active = active }
+    if s.tabs.len() > 0u64 && s.active >= s.tabs.len() { s.active = s.tabs.len() - 1u64 }
+    s
+}
+
+pub fn cr_session_load() -> CrSession needs { std.sys.Env, std.sys.Fs } {
+    match cr_session_path() {
+        .Some(path) => {
+            let txt: Option<str> = try {
+                .Some(std.sys.Fs.read_text(path)?)
+            } catch {
+                std.sys.IoError { .. } => .None,
+                std.Malformed { .. } => .None,
+            }
+            match txt {
+                .Some(t) => cr_session_parse(t),
+                .None => CrSession {},
+            }
+        }
+        .None => CrSession {},
+    }
+}
+
+pub fn cr_session_save(s: CrSession) -> bool needs { std.sys.Env, std.sys.Fs } {
+    match cr_session_path() {
+        .Some(path) => {
+            let dir: str = cr_config_dir_of(path)
+            try {
+                std.sys.Fs.make_dir_all(dir)?
+                std.sys.write_text(path, cr_session_text(s))?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+        }
+        .None => false,
+    }
+}
