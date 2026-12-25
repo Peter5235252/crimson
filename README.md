@@ -40,6 +40,24 @@ Ocean, Evergreen, Amethyst, Cobalt, Graphite**) and are selected with the built-
 
 ![Crimson's graphical theme selector](docs/crimson-config.png)
 
+## Keyboard shortcuts
+
+Crimson keeps the common actions on single chords; the tab strip stays hidden while only one
+tab is open, so a single-tab window uses the full terminal height.
+
+| Action | Shortcut |
+|---|---|
+| New tab (up to 8) | **Ctrl+Shift+T** |
+| Close active tab | **Ctrl+Shift+W** |
+| Next / previous tab | **Ctrl+Tab** / **Ctrl+Shift+Tab**, or click the top tab strip |
+| Search scrollback | **Ctrl+Shift+F**; **Enter** / **Shift+Enter** next/previous, **Esc** closes |
+| Open hyperlink | **Ctrl+Click** an OSC 8 or plain URL |
+| Copy / paste selection | **Ctrl+Shift+C** / **Ctrl+Shift+V** |
+| Scroll scrollback | Mouse wheel, **Shift+PageUp** / **Shift+PageDown** |
+| Toggle fullscreen | **F11** |
+| Open embedded theme selector | Type `crimson-config` or `crimson config`; **←/→**, **↑/↓** or **Tab**, **R** reset, **Enter** save/close, **Esc** close |
+| Close terminal | Type `exit` |
+
 ## How rendering works today
 
 ```
@@ -193,8 +211,10 @@ crimson-config --screenshot out.png --mode light --scheme ocean
   Typing snaps back to the bottom.
 - **F11** toggles fullscreen (the window manager's fullscreen button / shortcut works too).
 - **Tabs:** **Ctrl+Shift+T** opens a new tab (up to 8), **Ctrl+Shift+W** closes the active tab,
-  **Ctrl+Tab / Ctrl+Shift+Tab** cycle tabs, and the top strip is clickable. The worker thread is
-  shared across tabs and only the active tab triggers redraws for background output.
+  **Ctrl+Tab / Ctrl+Shift+Tab** cycle tabs, and the top strip is clickable. The top tab strip only
+  appears when there are at least two tabs; with one tab the terminal uses the full window height.
+  The worker thread is shared across tabs and only the active tab triggers redraws for background
+  output.
 - **Session restore:** normal shell sessions save the open tabs, their working directories (OSC 7)
   and the active tab under `$CRIMSON_SESSION` or `$XDG_STATE_HOME/crimson/session` (default
   `~/.local/state/crimson/session`). Startup restores them; `CRIMSON_NO_SESSION=1`, `--cmd` and

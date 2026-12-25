@@ -590,9 +590,13 @@ priv fn cr_draw_tab_bar(app: CrApp, mut cells: [u32]) {
         slot += 1u64
         ti += 1u64
     }
-    let hint_x: u64 = 1u64 + max_slots * slot_w
-    if hint_x + 10u64 < cols {
-        let hint: str = if app.tabs.len() > 1u64 { " Ctrl+T new " } else { "" }
+    let displayed: u64 = if app.tabs.len() > start {
+        let d: u64 = app.tabs.len() - start
+        if d > max_slots { max_slots } else { d }
+    } else { 0u64 }
+    let hint_x: u64 = 1u64 + displayed * slot_w
+    if hint_x + 12u64 < cols {
+        let hint: str = if cols - hint_x >= 39u64 { " Ctrl+Shift+T new  Ctrl+Shift+W close " } else { " Ctrl+Shift+T new " }
         let _ = cr_cfg_put_text(mut cells, cols, view_rows, hint_x, 0u64, hint, t.fg.mix(t.bg, 0.45f32), bar_bg, 0u32)
     }
 }
@@ -1593,6 +1597,27 @@ priv fn cr_find_tab(app: CrApp, id: u32) -> Option<u64> {
     .None
 }
 
+/// Shows the top tab strip only while more than one tab is open, resizing every PTY to
+/// the terminal rows that remain within the fixed window grid.
+priv fn cr_app_sync_tab_bar(mut app: CrApp) needs { pty.PtySys, std.os.Libc } {
+    let want: u64 = if app.tabs.len() > 1u64 { 1u64 } else { 0u64 }
+    if app.tab_bar_rows == want { return }
+    if want == 1u64 {
+        if app.rows > 1u64 { app.rows -= 1u64 }
+    } else {
+        app.rows += 1u64
+    }
+    app.tab_bar_rows = want
+    let i: u64 = 0u64
+    while i < app.tabs.len() {
+        app.tabs[i].term.resize(app.rows, app.cols)
+        cr_tab_drain_replies(mut app.tabs[i])
+        cr_pty_resize(app.tabs[i].pt, app.rows, app.cols)
+        i += 1u64
+    }
+    app.dirty = true
+}
+
 priv fn cr_app_add_tab(mut app: CrApp, cmd_sink: std.sync.Sink<Vec<u8>>, cwd: str, activate: bool) -> bool
     needs { pty.PtySys, std.sys.Env, std.os.Libc } {
     if app.tabs.len() >= CR_MAX_TABS { return false }
@@ -1609,6 +1634,7 @@ priv fn cr_app_add_tab(mut app: CrApp, cmd_sink: std.sync.Sink<Vec<u8>>, cwd: st
             let win: u64 = tab.win
             app.tabs.push(move tab)
             if activate { app.active = app.tabs.len() - 1u64 }
+            cr_app_sync_tab_bar(mut app)
             cr_send_worker_cmd(cmd_sink, 0u8, id, fd, win)
             app.dirty = true
             true
@@ -1637,6 +1663,7 @@ priv fn cr_app_drop_tab(mut app: CrApp, cmd_sink: std.sync.Sink<Vec<u8>>, idx: u
     }
     if idx < app.active { app.active -= 1u64 }
     if app.active >= app.tabs.len() { app.active = app.tabs.len() - 1u64 }
+    cr_app_sync_tab_bar(mut app)
     let new_idx: u64 = app.active
     cr_search_reset(mut app.tabs[new_idx].search)
     cr_touch(mut app, 0u64)
@@ -1792,7 +1819,6 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     let baseline: u32 = mbuf.get(2u64)
     let cols: u64 = CR_DEFAULT_COLS
     let view_rows: u64 = CR_DEFAULT_ROWS
-    let rows: u64 = if view_rows > 1u64 { view_rows - 1u64 } else { 1u64 }
     let win_w: u32 = cols.to_u32() * cw + CR_PAD_X * 2u32
     let win_h: u32 = view_rows.to_u32() * ch + CR_PAD_Y * 2u32
     let hidden: u64 = if std.sys.Env.var("CRIMSON_TEST_HIDDEN") is .Some(_) { 1u64 } else { 0u64 }
@@ -1817,6 +1843,8 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     let no_session: bool = cmd_mode || args.dir is .Some(_) || std.sys.Env.var("CRIMSON_NO_SESSION") is .Some(_)
     let session_enabled: bool = !no_session
     let restored: CrSession = if session_enabled { cr_session_load() } else { CrSession {} }
+    let initial_bar: u64 = if session_enabled && restored.tabs.len() > 1u64 { 1u64 } else { 0u64 }
+    let rows: u64 = if initial_bar == 1u64 && view_rows > 1u64 { view_rows - 1u64 } else { view_rows }
     let tabs: Vec<CrTab> = Vec.new<CrTab>()
     let next_id: u32 = 0u32
     if session_enabled && restored.tabs.len() > 0u64 {
@@ -1896,7 +1924,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         config: cfg,
         cols,
         rows,
-        tab_bar_rows: 1u64,
+        tab_bar_rows: initial_bar,
         cell_w: cw,
         cell_h: ch,
         baseline,
@@ -1908,6 +1936,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         fullscreen: false,
         want_config: false,
     }
+    cr_app_sync_tab_bar(mut app)
     if args.demo {
         app.tabs[app.active].term.feed_str(cr_demo_text())
         app.dirty = true
