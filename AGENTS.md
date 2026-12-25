@@ -14,7 +14,7 @@ export PATH="$HOME/.blood/bin:$PATH"
 blood check
 blood test
 blood lint                         # ignore findings from external pkg caches; our files must be clean
-./build.sh                         # blood build crimson.main -o bin/crimson
+./build.sh                         # builds bin/crimson + bundled bin/crimson-config copy
 ```
 
 Toolchain: `package.blood` pins `toolchain: "0.0.23"`; install/switch with
@@ -29,6 +29,8 @@ Screenshots (offscreen Vulkan render, no window needed):
 ./bin/crimson --screenshot /tmp/showcase.png
 ./bin/crimson --screenshot /tmp/shell.png --cmd "printf 'hello\n'"
 CRIMSON_TRACE=1 ./bin/crimson --cmd 'echo hi'   # gpu, cell metrics, batches, frame timings
+./bin/crimson-config --screenshot /tmp/config.png --mode light --scheme ocean
+CRIMSON_CONFIG=/tmp/cfg ./bin/crimson-config      # interactive selector; saves on change
 ```
 
 Cross-target lowering checks (no SDK needed; catches syntax/codegen drift in the macOS/Windows
@@ -60,8 +62,17 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   `pty.EnvPolicy.Overlay` is a struct variant since Blood 0.0.23 (`Overlay { set: ..., unset: ... }`).
 - C ABI records: borrowed `@repr(C)` structs cross as pointers, `move s: S` crosses by value
   (e.g. Metal's `MTLClearColor`/`MTLRegion` `@indirect` wrappers use `move`).
-- Keep `theme.blood` pure data/maths and cover changes in `theme_tests.blood`; pure host helpers
-  (PNG CRC, key/mod mapping, GPU ABI struct sizes) are covered in `host_tests.blood`.
+- Keep `theme.blood` pure data/maths (palettes, contrast, config text parse/format) and cover
+  changes in `theme_tests.blood`; file/env persistence and the graphical selector live in
+  `config.blood`. Pure host helpers (PNG CRC, key/mod mapping, GPU ABI struct sizes) are covered
+  in `host_tests.blood`.
+- `crimson-config` is the same pure-Blood binary as `crimson`, dispatched by `argv[0]` (or the
+  `crimson config` subcommand). `build.sh` copies it to a regular file; do not create symlinks in
+  the project tree because the Blood package loader rejects them.
+- Theme contrast is a requirement, not decoration: body ink must stay far above WCAG AAA and every
+  palette's cursor/link/chromatic ANSI colours >= 4.5:1 against its ground (tested for all 8
+  mode×scheme palettes). Existing windows load the saved config at startup; `--mode`/`--scheme`
+  override it for one run.
 - After `term.feed`/`resize`, always call `cr_drain_replies`: `pkg/vt` queues `vt.Event.Reply`
   bytes for terminal queries (DA1, DSR, OSC colour, kitty keyboard, ...); dropping them makes fish
   and bash hang at startup waiting for a terminal response.
@@ -70,6 +81,11 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
 
 - `main.blood`: CLI, cell-grid builder (`cr_build_cells` → 4 u32 words per cell), input, frames.
   Talks to `NativeHost` (`host.blood`) and `HostWake` (`HostWakeLive` layer).
+- `config.blood`: config path/load/save (`CRIMSON_CONFIG` → XDG → HOME/profile), `crimson-config`
+  graphical selector (cell-grid cards, live preview, keyboard/mouse input, auto-save) and its
+  headless `--screenshot` renderer; uses the same `NativeHost` GPU path as the terminal.
+- `theme.blood`: `CrMode`/`CrScheme`/`CrConfig`, 8 palettes (`theme_for`), WCAG luminance/contrast
+  helpers, config text parse/format, `CrRgb` packing/mixing, xterm-256 resolution.
 - `worker.blood`: background PTY reader; POSIX fd poll loop or Windows ConPTY output pipe loop;
   calls `HostWake.wake()` (SDL_PushEvent via a stateless shareable layer, safe from the worker thread).
 - `host_ffi.blood`: extern services `Crt`, `Sdl`, `Ft`, `WinPty`, SDL/FreeType constants and

@@ -26,12 +26,16 @@ Linux/macOS (its Windows ConPTY backend is pure Blood); that package is not Crim
 No WebGPU or `wgpu-native` dependency, no browser/JS runtime, and no generic UI toolkit in the
 frame path.
 
-Default theme: **crimson ink on a pure black ground** — crimson text `#F02D4A` on `#000000`, a
-classic crimson `#DC143C` cursor, and a red-shifted ANSI palette.
+Default theme: **warm blush ink on a near-black ground** — readable `#F3E5E9` text on `#0E0A0B`
+(16.1:1, WCAG AAA), crimson accent `#F43F5E` for prompts/cursor/selection, and contrast-tuned ANSI
+colours. Eight palettes pair **Dark/Light** modes with four schemes (**Crimson, Rosewood, Ember,
+Ocean**) and are selected with the bundled graphical `crimson-config` selector.
 
 ![Crimson showcase rendered by the pure-Blood Vulkan host](docs/crimson-showcase.png)
 
 ![Crimson running a command through a real PTY](docs/crimson-shell.png)
+
+![Crimson's graphical theme selector](docs/crimson-config.png)
 
 ## How rendering works today
 
@@ -109,10 +113,12 @@ This is a new terminal written in a language that is itself new and early:
 - **Port parity was checked here.** During the migration, the pure-Blood host produced
   pixel-identical offscreen renders to the previous C host for the same PTY command and DSR query
   test, and the fullscreen toggle regression produced only `ok=1` frames.
-- **What is checked here:** `blood check`, 12 `blood test` cases (including PNG CRC32, key/mod
-  mapping and GPU ABI struct sizes), `blood lint` (our files clean), `./build.sh`, offscreen
-  `--screenshot` renders through Vulkan, DSR reply handling, fullscreen toggling on KDE Wayland /
-  NVIDIA Vulkan (`CRIMSON_TEST_FULLSCREEN_MS=600 CRIMSON_TRACE=1 ./bin/crimson --cmd 'sleep 8'`),
+- **What is checked here:** `blood check`, 16 `blood test` cases (including PNG CRC32, key/mod
+  mapping, GPU ABI struct sizes, contrast of all eight themes, and config parsing),
+  `blood lint` (our files clean), `./build.sh`, offscreen `--screenshot` renders through Vulkan,
+  `crimson-config` headless rendering plus interactive keyboard save/load on X11,
+  DSR reply handling, fullscreen toggling on KDE Wayland / NVIDIA Vulkan
+  (`CRIMSON_TEST_FULLSCREEN_MS=600 CRIMSON_TRACE=1 ./bin/crimson --cmd 'sleep 8'`),
   and cross-target lowering with
   `blood build crimson.main --target macos-arm64 --emit ir` and
   `blood build crimson.main --target windows-x64 --emit ir`.
@@ -146,7 +152,7 @@ Vulkan struct/constant mirror is checked in as Blood code.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
-./build.sh                 # blood build crimson.main -o bin/crimson
+./build.sh                 # builds bin/crimson and the bundled bin/crimson-config
 blood check && blood test && blood lint
 ```
 
@@ -161,6 +167,10 @@ Offscreen screenshots need no display server (only a Vulkan device/ICD).
 ./bin/crimson --demo                   # print the Crimson showcase first
 ./bin/crimson --screenshot out.png     # GPU offscreen 2x PNG of the showcase
 ./bin/crimson --screenshot out.png --cmd "sh demo.sh"   # run a command through a PTY and capture
+./bin/crimson config                   # graphical Dark/Light + colour scheme selector
+./bin/crimson-config                   # same command as a bundled executable
+./bin/crimson --mode light --scheme ocean              # one-off override of the saved theme
+./bin/crimson-config --screenshot out.png --mode light --scheme ocean
 ```
 
 ### Using it
@@ -183,12 +193,31 @@ Offscreen screenshots need no display server (only a Vulkan device/ICD).
 
 ## Theme
 
-`theme.blood` defines the palette as plain data, testable without a window:
+The default is warm blush ink on a warm near-black ground: `#F3E5E9` on `#0E0A0B` measures 16.1:1
+(WCAG AAA), while crimson `#F43F5E` is reserved for the cursor, prompt, selection and highlights.
+The earlier default (`#F02D4A` on pure black) cleared WCAG AA only barely at 5.2:1; saturated red
+contributes little to relative luminance (only its R channel is high), so thin 17px monospace strokes
+look dim and halate on black, and the old `#DC143C` ANSI red fell to 4.2:1 (below AA). The new
+palette decouples brand red accents from body ink and checks every palette's contrast.
 
-- ground `#000000`, ink `#F02D4A` (5.2:1 on black), cursor `#DC143C` with black cursor text
-- selection `#7A1028` at 62% alpha, links `#FF7086`
-- 16-colour ANSI table red-shifted around crimson, with muted sage/amber/steel/rose/teal accents so
-  coloured output stays distinguishable
+`theme.blood` defines 2 modes × 4 schemes = 8 palettes as plain data, testable without a window:
+
+- **Dark** on warm near-black grounds; **Light** on warm ivory grounds with deep ink text.
+- **Crimson** (classic red), **Rosewood** (dusty rose/plum), **Ember** (amber/copper), **Ocean**
+  (teal/blue).
+- Every palette keeps body text far above WCAG AAA (the default is 16.1:1) and keeps cursor, link
+  and chromatic ANSI colours at 4.5:1 or better against its ground; `theme_tests.blood` checks all
+  eight palettes. Each palette defines foreground, ground, cursor, cursor text, selection, link and
+  the 16 ANSI colours.
+
+`crimson-config` (also `crimson config`) opens a pure-Blood graphical selector rendered by the same
+SDL2/FreeType/GPU host: mode cards, scheme cards, a live terminal preview with ANSI swatches and a
+contrast report. Click cards or use **←/→** to choose, **↑/↓** or **Tab** to switch rows, **R** to
+reset to Dark/Crimson, **Enter** to save and close, and **Esc** to close. Every change saves
+immediately to `$CRIMSON_CONFIG` if set, else `$XDG_CONFIG_HOME/crimson/config`, else
+`~/.config/crimson/config`. Changes apply to new Crimson windows; `--mode` and `--scheme` override
+the saved file for one invocation, and `crimson-config --screenshot <png>` renders the selector
+headlessly.
 
 ## Source layout
 
@@ -196,8 +225,9 @@ Offscreen screenshots need no display server (only a Vulkan device/ICD).
 |---|---|
 | `main.blood` | CLI, cell-grid builder (`cr_build_cells`), input handling, reply draining, render loop, headless capture |
 | `worker.blood` | `cr_pty_reader`: background POSIX PTY reader (fd) or Windows ConPTY pipe reader (HANDLE) → unbounded channel + coalesced SDL wake |
-| `theme.blood` | Crimson palette, `0xRRGGBB` packing, colour mixing, xterm-256 resolution |
-| `theme_tests.blood` | Theme, colour maths, CLI parsing, title sanitizing and demo-text tests |
+| `config.blood` | Config path/load/save (`CRIMSON_CONFIG`, XDG, HOME), graphical `crimson-config` cell-grid UI, input loop and headless render |
+| `theme.blood` | Modes, schemes, palettes, contrast maths, config text parse/format, `0xRRGGBB` packing, colour mixing, xterm-256 resolution |
+| `theme_tests.blood` | Theme contrast, palette, config parsing, CLI parsing, title sanitizing and demo-text tests |
 | `host.blood` | `NativeHost`: SDL2 window/events/clipboard, FreeType glyph atlas + cache, quad builder, PNG writer, platform GPU dispatch, `HostWakeLive` |
 | `host_ffi.blood` | Extern services `Crt`, `Sdl`, `Ft`, `WinPty`, SDL/FreeType constants + FreeType LP64 offsets, raw-memory helpers |
 | `host_vk.blood` | Extern service `Vk` and `HostVk`: instance/device, swapchain, render pass, pipeline, uploads, present, capture, shutdown |
@@ -240,6 +270,10 @@ Offscreen screenshots need no display server (only a Vulkan device/ICD).
   and asks `pkg/vt` for the text. Rendering overlays the selection tint by mixing it into `bg`.
 - **Backgrounds.** The renderer clears to the theme ground and only emits background quads for
   cells whose background differs, merging horizontal runs first.
+- **Theme readability.** Body ink is a high-luminance warm neutral and crimson is an accent, so
+  long sessions stay readable in both modes. All eight palettes are contrast-checked in
+  `theme_tests.blood`; the graphical selector saves immediately and existing windows pick up the
+  choice on restart (or per-invocation `--mode` / `--scheme`).
 - **Compatibility.** Cursor blink, fullscreen (F11), resize reflow via `pkg/vt`, OSC 133 prompt
   marks (parsed by `pkg/vt`; no jump UI yet), and Kitty keyboard flags sent to the PTY are
   supported. Kitty graphics/image protocols are parsed by `pkg/vt` but not yet rendered natively.

@@ -3,7 +3,8 @@
 /// Rendering is a pure-Blood host layer (host.blood/host_vk/host_metal/host_d3d12) over SDL2,
 /// FreeType and the platform GPU API (Vulkan on Linux, Metal on macOS, D3D12 on Windows).
 /// No WebGPU, no wgpu-native. Emulation is pkg/vt (pure-Blood VT500/xterm); PTY is pkg/pty.
-/// The default theme is crimson ink on pure black.
+/// The default theme is warm blush ink on a warm near-black ground, with crimson accents;
+/// Dark/Light modes and four colour schemes are selectable with `crimson config` / `crimson-config`.
 namespace crimson
 
 priv const CR_VERSION: str = "0.2.0"
@@ -53,6 +54,8 @@ priv struct CrArgs {
     cmd: Option<str> = .None,
     dir: Option<str> = .None,
     screenshot: Option<str> = .None,
+    mode: Option<CrMode> = .None,
+    scheme: Option<CrScheme> = .None,
     demo: bool = false,
     show_help: bool = false,
     show_version: bool = false,
@@ -60,7 +63,7 @@ priv struct CrArgs {
 }
 
 pub fn cr_usage() -> str {
-    "usage: crimson [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux). Crimson text on black by default.\n\nOptions:\n  --cmd <command>    run a command instead of the default shell\n  --dir <path>       start in this working directory\n  --demo             print the Crimson showcase before the shell\n  --screenshot <png> render the showcase headlessly to a 2x PNG and exit\n  -V, --version      print version and exit\n  -h, --help         print this help and exit\n"
+    "usage: crimson [options]\n       crimson config [options]\n\nA GPU-accelerated terminal written in Blood. Pure-Blood host on Vulkan (Linux).\nWarm blush ink on near-black by default; readable Dark/Light modes and four colour schemes.\n`crimson config` (or the bundled `crimson-config` command) opens the graphical theme selector.\n\nOptions:\n  --cmd <command>        run a command instead of the default shell\n  --dir <path>           start in this working directory\n  --demo                 print the Crimson showcase before the shell\n  --screenshot <png>     render the showcase headlessly to a 2x PNG and exit\n  --mode <dark|light>    override the saved appearance mode\n  --scheme <name>        crimson | rosewood | ember | ocean\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
 }
 
 pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
@@ -96,12 +99,44 @@ pub fn cr_parse_args(words: Vec<str>) -> CrArgs {
             } else if a.error is .None {
                 a.error = .Some("--screenshot needs a path")
             }
+        } else if w == "--mode" {
+            if i + 1u64 < n {
+                i += 1u64
+                match cr_parse_mode(words[i]) {
+                    .Some(m) => { a.mode = .Some(m) },
+                    .None => {
+                        if a.error is .None { a.error = .Some("--mode must be dark or light") }
+                    },
+                }
+            } else if a.error is .None {
+                a.error = .Some("--mode needs a value")
+            }
+        } else if w == "--scheme" {
+            if i + 1u64 < n {
+                i += 1u64
+                match cr_parse_scheme(words[i]) {
+                    .Some(s) => { a.scheme = .Some(s) },
+                    .None => {
+                        if a.error is .None { a.error = .Some("--scheme must be crimson, rosewood, ember or ocean") }
+                    },
+                }
+            } else if a.error is .None {
+                a.error = .Some("--scheme needs a value")
+            }
         } else if a.error is .None {
             a.error = .Some(std.text.concat("unknown option: ", w))
         }
         i += 1u64
     }
     a
+}
+
+/// Saved theme merged with `--mode` / `--scheme` overrides.
+priv fn cr_effective_config(args: CrArgs) -> CrConfig needs { std.sys.Env, std.sys.Fs } {
+    let cfg: CrConfig = cr_config_load()
+    if args.mode is .Some(m) { cfg.mode = m }
+    if args.scheme is .Some(s) { cfg.scheme = s }
+    cfg
 }
 
 /// Strips C0/C1 controls from a window title and caps it at 200 bytes on a UTF-8 boundary.
@@ -165,10 +200,10 @@ pub fn cr_demo_text() -> str {
     out.push("   ╚═════╝╚═╝  ╚═╝╚═╝╚═╝     ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═══╝\r\n")
     out.push("  Blood Terminal · GPU-rendered · zero GC · written in Anomaly's Blood\r\n")
     out.push("  pure-Blood host · Vulkan on Linux — no WebGPU, no wgpu-native\r\n\r\n")
-    out.push("\x1b[1mTheme\x1b[0m  Crimson ink ")
-    out.push("\x1b[38;2;240;45;74m#F02D4A\x1b[0m on ")
-    out.push("\x1b[48;2;0;0;0;38;2;220;20;60m black #000000 \x1b[0m")
-    out.push("  cursor #DC143C\r\n")
+    out.push("\x1b[1mTheme\x1b[0m  Warm blush ink ")
+    out.push("\x1b[38;2;243;229;233m#F3E5E9\x1b[0m on near-black ")
+    out.push("\x1b[48;2;14;10;11;38;2;243;229;233m #0E0A0B \x1b[0m")
+    out.push("  crimson accent #F43F5E\r\n")
     out.push("\x1b[2m─ ANSI palette ─\x1b[0m\r\n  ")
     let k: u64 = 0u64
     while k < 16u64 {
@@ -206,9 +241,9 @@ pub fn cr_demo_text() -> str {
     out.push("  \x1b[1mUnderlines\x1b[0m  \x1b[4mSingle\x1b[0m  \x1b[4:2mDouble\x1b[0m  \x1b[4:3mCurly\x1b[0m  \x1b[4:4mDotted\x1b[0m  \x1b[4:5mDashed\x1b[0m\r\n\r\n")
     out.push("  \x1b[38;2;110;140;180m●\x1b[0m \x1b[38;2;122;150;112m●\x1b[0m \x1b[38;2;218;165;75m●\x1b[0m \x1b[38;2;178;108;148m●\x1b[0m  Box drawing:  ╭──────────╮  ╭──────────╮\r\n")
     out.push("  \x1b[38;2;95;160;165m●\x1b[0m \x1b[38;2;255;72;98m●\x1b[0m  Static:       │ ▁▂▃▄▅▆▇█ │  ╰──────────╯\r\n\r\n")
-    out.push("  \x1b[38;2;220;20;60mcrimson\x1b[0m \x1b[2m~/Projects/crimson\x1b[0m \x1b[38;2;220;20;60m❯\x1b[0m blood test\r\n")
-    out.push("  \x1b[2mok listed=0 picked=11 executed=11 passed=11 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
-    out.push("  \x1b[38;2;220;20;60mfn\x1b[0m \x1b[38;2;255;112;134mmain\x1b[0m() -> u8 needs { Sdl, Ft, Vk } {\r\n")
+    out.push("  \x1b[38;2;244;63;94mcrimson\x1b[0m \x1b[2m~/Projects/crimson\x1b[0m \x1b[38;2;244;63;94m❯\x1b[0m blood test\r\n")
+    out.push("  \x1b[2mok listed=0 picked=16 executed=16 passed=16 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
+    out.push("  \x1b[38;2;244;63;94mfn\x1b[0m \x1b[38;2;253;164;175mmain\x1b[0m() -> u8 needs { Sdl, Ft, Vk } {\r\n")
     out.push("      let cells = cr_build_cells(term, theme)\r\n")
     out.push("      host.render(cells, cols, rows)   \x1b[2m// pure-Blood Vulkan host\x1b[0m\r\n")
     out.push("  }\r\n")
@@ -886,7 +921,8 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
     needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, pty.PtySys, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Stdio }
 {
     let host: NativeHost = NativeHost.new()
-    let theme: CrTheme = crimson_theme()
+    let cfg: CrConfig = cr_effective_config(args)
+    let theme: CrTheme = theme_for(cfg.mode, cfg.scheme)
     let metrics: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
     let mlen: u64 = 3u64
     let mv: [u32] = std.buf.slice_mut<u32>(mut metrics, 0u64, mlen)
@@ -987,7 +1023,7 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
 priv fn cr_run_interactive(args: CrArgs) -> u8
     needs {
         std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, HostWake, WinPty, pty.PtySys, std.tasks.Tasks, std.os.Libc,
-        std.sys.Env, std.sys.Clock, std.sys.Stdio,
+        std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio,
     }
 {
     let host: NativeHost = NativeHost.new()
@@ -997,7 +1033,8 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         .Some(v) => std.num.parse_u64(v) ?? 0u64,
         .None => 0u64,
     }
-    let theme: CrTheme = crimson_theme()
+    let cfg: CrConfig = cr_effective_config(args)
+    let theme: CrTheme = theme_for(cfg.mode, cfg.scheme)
     let mbuf: buf<u32> = std.buf.filled<u32>(3u64, 0u32)
     let mv: [u32] = std.buf.slice_mut<u32>(mut mbuf, 0u64, 3u64)
     if host.init(CR_FONT_PX, mut mv) == 0u64 {
@@ -1144,7 +1181,7 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
             }
             if app.exited && !noticed {
                 noticed = true
-                app.term.feed_str("\r\n\x1b[1;38;2;220;20;60m[process exited — press Enter to close]\x1b[0m\r\n")
+                app.term.feed_str("\r\n\x1b[1;38;2;244;63;94m[process exited — press Enter to close]\x1b[0m\r\n")
                 app.dirty = true
             }
             if got_data {
@@ -1369,7 +1406,20 @@ pub fn main() -> u8 {
     } {
         provide { Mac, D12 } {
             std.sys.Process.ignore_sigpipe()
-            cr_run(cr_parse_args(std.os.args()))
+            let words: Vec<str> = std.os.args()
+            if cr_argv0_is_config() {
+                return cr_run_config(words)
+            }
+            if words.len() > 0u64 && words[0u64] == "config" {
+                let rest: Vec<str> = Vec.new<str>()
+                let wi: u64 = 1u64
+                while wi < words.len() {
+                    rest.push(words[wi].clone())
+                    wi += 1u64
+                }
+                return cr_run_config(rest)
+            }
+            cr_run(cr_parse_args(words))
         }
     }
 }

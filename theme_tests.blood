@@ -1,19 +1,20 @@
 namespace crimson
 
-test "crimson theme is crimson ink on a pure black ground" {
+test "default theme is readable blush ink on near-black with crimson accents" {
     let t = crimson_theme()
     assert t.bg == GROUND
-    assert t.bg.r == 0u8 && t.bg.g == 0u8 && t.bg.b == 0u8
+    assert t.bg.r == 14u8 && t.bg.g == 10u8 && t.bg.b == 11u8
     assert t.fg == INK
     assert t.fg.r > t.fg.g && t.fg.r > t.fg.b
-    // The cursor and ANSI red are the canonical CSS crimson, #DC143C.
+    // The cursor and ANSI red are the bright crimson accent, #F43F5E.
     assert t.cursor == CRIMSON
-    assert t.cursor.r == 220u8 && t.cursor.g == 20u8 && t.cursor.b == 60u8
+    assert t.cursor.r == 244u8 && t.cursor.g == 63u8 && t.cursor.b == 94u8
     assert t.cursor_text == GROUND
     assert t.ansi[1u64] == CRIMSON
     assert t.ansi[1u64] != t.ansi[9u64]
     assert t.selection_alpha > 0.0 && t.selection_alpha < 1.0
     assert t.link_color.r > t.link_color.g
+    assert t.fg.contrast(t.bg) > 12.0f32
 }
 
 test "crimson tagline carries the Blood identity" {
@@ -23,16 +24,18 @@ test "crimson tagline carries the Blood identity" {
     assert s.contains("zero GC")
 }
 
-test "parse args handles help, version, cmd, dir, demo and screenshot" {
+test "parse args handles help, version, cmd, dir, demo, screenshot and theme overrides" {
     let a = cr_parse_args(["--help"].to_vec())
     assert a.show_help
     let b = cr_parse_args(["-V"].to_vec())
     assert b.show_version
-    let c = cr_parse_args(["--demo", "--cmd", "ls -la", "--dir", "/tmp", "--screenshot", "/tmp/x.png"].to_vec())
+    let c = cr_parse_args(["--demo", "--cmd", "ls -la", "--dir", "/tmp", "--screenshot", "/tmp/x.png", "--mode", "light", "--scheme", "ocean"].to_vec())
     assert c.demo
     assert c.cmd == .Some("ls -la")
     assert c.dir == .Some("/tmp")
     assert c.screenshot == .Some("/tmp/x.png")
+    assert c.mode == .Some(.Light)
+    assert c.scheme == .Some(.Ocean)
     assert c.error is .None
 }
 
@@ -45,6 +48,12 @@ test "parse args reports missing values and unknown options" {
     assert c.error is .Some(_)
     let d = cr_parse_args(["--bogus"].to_vec())
     assert d.error is .Some(_)
+    let e = cr_parse_args(["--mode"].to_vec())
+    assert e.error is .Some(_)
+    let f = cr_parse_args(["--mode", "blue"].to_vec())
+    assert f.error is .Some(_)
+    let g = cr_parse_args(["--scheme", "neon"].to_vec())
+    assert g.error is .Some(_)
 }
 
 test "sanitize title strips control bytes and caps at a UTF-8 boundary" {
@@ -64,8 +73,10 @@ test "sanitize title strips control bytes and caps at a UTF-8 boundary" {
 test "demo text carries the Crimson signature and the terminal showcase" {
     let demo = cr_demo_text()
     assert demo.len() > 3000u64
-    assert demo.contains("Crimson ink")
-    assert demo.contains("#DC143C")
+    assert demo.contains("Warm blush ink")
+    assert demo.contains("#F3E5E9")
+    assert demo.contains("#0E0A0B")
+    assert demo.contains("#F43F5E")
     assert demo.contains("GPU-rendered")
     assert demo.contains("Blood Terminal")
     let plain = cr_sanitize_title(demo)
@@ -73,11 +84,11 @@ test "demo text carries the Crimson signature and the terminal showcase" {
 }
 
 test "rgb packing and mixing follow the renderer's 0xRRGGBB layout" {
-    assert CRIMSON.pack() == 0xDC143Cu32
-    assert INK.pack() == 0xF02D4Au32
-    assert GROUND.pack() == 0u32
+    assert CRIMSON.pack() == 0xF43F5Eu32
+    assert INK.pack() == 0xF3E5E9u32
+    assert GROUND.pack() == 0x0E0A0Bu32
     let m = GROUND.mix(CRIMSON, 0.5)
-    assert m.r == 110u8 && m.g == 10u8 && m.b == 30u8
+    assert m.r == 129u8 && m.g == 36u8 && m.b == 52u8
     let clamped = GROUND.mix(CRIMSON, 2.0)
     assert clamped == CRIMSON
 }
@@ -91,4 +102,72 @@ test "indexed palette resolves ANSI, the 6x6x6 cube and the grey ramp" {
     assert t.resolve(vt.Color.Default, INK) == INK
     assert t.resolve(vt.Color.Indexed(1u8), INK) == CRIMSON
     assert t.resolve(vt.Color.Rgb { r: 1u8, g: 2u8, b: 3u8 }, INK) == CrRgb { r: 1u8, g: 2u8, b: 3u8 }
+}
+
+test "every mode and scheme keeps body, cursor, link and chromatic ANSI colours above WCAG AA" {
+    assert cr_mode_count() == 2u64
+    assert cr_scheme_count() == 4u64
+    assert theme_for(.Dark, .Crimson).fg.contrast(theme_for(.Dark, .Crimson).bg) >= 12.0f32
+    let mi: u64 = 0u64
+    while mi < cr_mode_count() {
+        let mode: CrMode = cr_mode_at(mi)
+        let si: u64 = 0u64
+        while si < cr_scheme_count() {
+            let scheme: CrScheme = cr_scheme_at(si)
+            let t: CrTheme = theme_for(mode, scheme)
+            assert t.fg.contrast(t.bg) >= 12.0f32
+            assert t.cursor.contrast(t.bg) >= 4.5f32
+            assert t.link_color.contrast(t.bg) >= 4.5f32
+            let ci: u64 = 1u64
+            while ci < 16u64 {
+                if ci != 7u64 && ci != 8u64 && ci != 15u64 {
+                    assert t.ansi[ci].contrast(t.bg) >= 4.5f32
+                }
+                ci += 1u64
+            }
+            si += 1u64
+        }
+        mi += 1u64
+    }
+}
+
+test "mode and scheme names parse case-insensitively with distinct palettes" {
+    assert cr_parse_mode(" DaRk ") == .Some(.Dark)
+    assert cr_parse_scheme("RoSeWoOd") == .Some(.Rosewood)
+    assert cr_parse_mode("blue") == .None
+    assert cr_parse_scheme("neon") == .None
+    let dark_crimson = theme_for(.Dark, .Crimson)
+    let dark_ocean = theme_for(.Dark, .Ocean)
+    assert dark_crimson.bg != dark_ocean.bg
+    assert theme_for(.Light, .Crimson).bg.luminance() > dark_crimson.bg.luminance()
+    let i: u64 = 0u64
+    while i < cr_mode_count() {
+        let m: CrMode = cr_mode_at(i)
+        assert cr_parse_mode(cr_mode_name(m)) == .Some(m)
+        i += 1u64
+    }
+    let j: u64 = 0u64
+    while j < cr_scheme_count() {
+        let sc: CrScheme = cr_scheme_at(j)
+        assert cr_parse_scheme(cr_scheme_name(sc)) == .Some(sc)
+        j += 1u64
+    }
+}
+
+test "config text round-trips mode and scheme and tolerates spacing and comments" {
+    let cfg = CrConfig { mode: .Light, scheme: .Ocean }
+    assert cr_config_text(cfg) == "mode=light\nscheme=ocean\n"
+    let back = cr_config_parse("# theme\n  mode = Light \n scheme = Ocean \nunknown=value\n")
+    assert back.mode == .Light
+    assert back.scheme == .Ocean
+    let def = cr_config_parse("mode=blue\nscheme=nope\n")
+    assert def.mode == .Dark
+    assert def.scheme == .Crimson
+}
+
+test "config directory extraction handles root, nested, bare and Windows paths" {
+    assert cr_config_dir_of("/home/u/.config/crimson/config") == "/home/u/.config/crimson"
+    assert cr_config_dir_of("config") == "."
+    assert cr_config_dir_of("/config") == "/"
+    assert cr_config_dir_of("C:\\Users\\u\\config") == "C:\\Users\\u"
 }
