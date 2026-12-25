@@ -255,7 +255,7 @@ renders the selector headlessly.
 | `tools/gen-vk-types.py` | Regenerates `host_vk_types.blood` from a Vulkan `vulkan_core.h` |
 | `tools/gen-d12-types.py` | Regenerates `host_d12_types.blood` from the Wine d3d12/dxgi headers |
 | `blood-lint.json` | Allows `large_copy_struct` for generated Vulkan/D3D12 POD descriptors |
-| `assets/crimson-logo.svg` / `.png` | Pixel-art, straight-line blood-red "C" logo |
+| `assets/crimson-logo.svg` / `.png` | Pixel-art, straight-line blood-red "C" logo; `build.sh` installs it under hicolor as `crimson-logo` and `crimson` |
 
 ## Design notes
 
@@ -267,9 +267,12 @@ renders the selector headlessly.
   frame"; the swapchain is never destroyed inside `vkQueuePresentKHR`. A failed present keeps the
   pane dirty so the next paced frame retries. This fixed a device-loss crash and a ~1 s stall when
   toggling fullscreen on Wayland.
-- **Logo.** Drawn on a 32×32 pixel grid: an angular, straight-line blood-red "C" (octagonal
-  chamfered outline, no curves) with flat bevel pixels on a dark pixel-dithered ground
-  (`assets/crimson-logo.svg`, rendered to PNG with `rsvg-convert`).
+- **Logo and local icon.** Drawn on a 32×32 pixel grid: an angular, straight-line blood-red "C"
+  (octagonal chamfered outline, no curves) with flat bevel pixels on a dark pixel-dithered ground
+  (`assets/crimson-logo.svg`, rendered to PNG with `rsvg-convert`; both render identically).
+  `./build.sh` installs all hicolor PNG sizes plus the scalable SVG under both `crimson-logo` and
+  `crimson`, updates `~/.local/share/applications/crimson.desktop` (`Icon=crimson-logo`), and
+  refreshes the icon/desktop caches so local installs use this logo instead of the old icon.
 - **PTY writes.** On POSIX `pkg/pty`'s master fd is non-blocking; the worker polls it and forwards
   raw chunks, and input writes retry on `WouldBlock` with a short `poll(POLLOUT)`. On Windows the
   worker uses `PeekNamedPipe`/`ReadFile` on the ConPTY output pipe and input writes use

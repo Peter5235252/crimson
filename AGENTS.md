@@ -70,6 +70,10 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   changes in `theme_tests.blood`; file/env persistence and the graphical selector live in
   `config.blood`. Pure host helpers (PNG CRC, key/mod mapping, GPU ABI struct sizes) are covered
   in `host_tests.blood`.
+- `assets/crimson-logo.png` is the canonical pixel-art logo (identical render to the SVG);
+  `packaging/crimson.desktop` uses `Icon=crimson-logo`, and `build.sh` installs the hicolor
+  PNG/SVG icon files and desktop entry locally. Do not revert to the old circular icon or
+  `Icon=crimson` cache alias.
 - `crimson-config` is an alias for `crimson config`, handled inside the same pure-Blood binary
   by `argv[0]` (so a shell alias `crimson-config='crimson config'` also works). `build.sh` installs
   `~/.local/bin/crimson` and a `crimson-config -> crimson` symlink there; never put symlinks in
