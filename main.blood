@@ -246,7 +246,7 @@ pub fn cr_demo_text() -> str {
     out.push("  \x1b[38;2;110;140;180m●\x1b[0m \x1b[38;2;122;150;112m●\x1b[0m \x1b[38;2;218;165;75m●\x1b[0m \x1b[38;2;178;108;148m●\x1b[0m  Box drawing:  ╭──────────╮  ╭──────────╮\r\n")
     out.push("  \x1b[38;2;95;160;165m●\x1b[0m \x1b[38;2;255;72;98m●\x1b[0m  Static:       │ ▁▂▃▄▅▆▇█ │  ╰──────────╯\r\n\r\n")
     out.push("  \x1b[38;2;244;63;94mcrimson\x1b[0m \x1b[2m~/Projects/crimson\x1b[0m \x1b[38;2;244;63;94m❯\x1b[0m blood test\r\n")
-    out.push("  \x1b[2mok listed=0 picked=22 executed=22 passed=22 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
+    out.push("  \x1b[2mok listed=0 picked=23 executed=23 passed=23 failed=0 skipped=0 refused=0\x1b[0m\r\n\r\n")
     out.push("  \x1b[38;2;244;63;94mfn\x1b[0m \x1b[38;2;253;164;175mmain\x1b[0m() -> u8 needs { Sdl, Ft, Vk } {\r\n")
     out.push("      let cells = cr_build_cells(term, theme)\r\n")
     out.push("      host.render(cells, cols, rows)   \x1b[2m// pure-Blood Vulkan host\x1b[0m\r\n")
@@ -364,10 +364,11 @@ priv fn cr_vt_scheme(mode: CrMode) -> vt.ColorScheme {
 }
 
 /// Backing store that keeps `term`'s palette in sync with the Crimson theme.
-priv fn cr_make_term(rows: u64, cols: u64, theme: CrTheme, mode: CrMode) -> vt.Terminal {
+priv fn cr_make_term(rows: u64, cols: u64, theme: CrTheme, mode: CrMode, scrollback_lines: u64) -> vt.Terminal {
+    let sb: u64 = if scrollback_lines < 100u64 { 500u64 } else if scrollback_lines > 20_000u64 { 20_000u64 } else { scrollback_lines }
     let config: vt.Config = vt.Config {
         size: vt.GridSize.new(rows, cols),
-        scrollback: vt.Scrollback.Lines(CR_SCROLLBACK_LINES),
+        scrollback: vt.Scrollback.Lines(sb),
         color_scheme: cr_vt_scheme(mode),
     }
     let term: vt.Terminal = vt.Terminal.with_config(config)
@@ -679,11 +680,32 @@ priv fn cr_pty_write_posix(mut p: pty.Pty, fd: i32, bytes: [u8]) needs { pty.Pty
     }
 }
 
-priv fn cr_spawn_at(cwd: str, command: Option<str>, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.os.Libc } {
-    let shell: str = std.sys.Env.var("SHELL") ?? CR_DEFAULT_SHELL
+priv fn cr_path_exists(path: str) -> bool needs { std.sys.Fs } {
+    let ok: bool = try {
+        std.sys.Fs.exists(path)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    ok
+}
+
+priv fn cr_resolve_shell(shell: CrShell) -> str needs { std.sys.Env, std.sys.Fs } {
+    let parent: str = std.sys.Env.var("SHELL") ?? CR_DEFAULT_SHELL
+    match shell {
+        .Auto => if cr_path_exists(parent) { parent } else { CR_DEFAULT_SHELL },
+        .Bash => if cr_path_exists("/bin/bash") { "/bin/bash" } else if cr_path_exists("/usr/bin/bash") { "/usr/bin/bash" } else { parent },
+        .Zsh => if cr_path_exists("/bin/zsh") { "/bin/zsh" } else if cr_path_exists("/usr/bin/zsh") { "/usr/bin/zsh" } else { parent },
+        .Fish => if cr_path_exists("/usr/bin/fish") { "/usr/bin/fish" } else if cr_path_exists("/bin/fish") { "/bin/fish" } else { parent },
+        .Sh => if cr_path_exists("/bin/sh") { "/bin/sh" } else if cr_path_exists("/usr/bin/sh") { "/usr/bin/sh" } else { CR_DEFAULT_SHELL },
+    }
+}
+
+priv fn cr_spawn_at(cwd: str, command: Option<str>, rows: u64, cols: u64, shell_choice: CrShell) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.os.Libc } {
+    let shell: str = cr_resolve_shell(shell_choice)
     let envs: Vec<(str, str)> = [
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
+        ("SHELL", shell.clone()),
     ].to_vec()
     let options: pty.SpawnOptions = pty.SpawnOptions {
         cwd: cwd.clone(),
@@ -724,12 +746,12 @@ priv fn cr_spawn_at(cwd: str, command: Option<str>, rows: u64, cols: u64) -> Opt
     }
 }
 
-priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.os.Libc } {
+priv fn cr_spawn(args: CrArgs, rows: u64, cols: u64, shell_choice: CrShell) -> Option<pty.Pty> needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.os.Libc } {
     let cwd: str = match args.dir {
         .Some(d) => d.clone(),
         .None => "",
     }
-    cr_spawn_at(cwd, args.cmd, rows, cols)
+    cr_spawn_at(cwd, args.cmd, rows, cols, shell_choice)
 }
 
 priv fn cr_pty_fd(p: pty.Pty) -> i32 {
@@ -1610,16 +1632,16 @@ priv fn cr_app_sync_tab_bar(mut app: CrApp) needs { pty.PtySys, std.os.Libc } {
 }
 
 priv fn cr_app_add_tab(mut app: CrApp, cmd_sink: std.sync.Sink<Vec<u8>>, cwd: str, activate: bool) -> bool
-    needs { pty.PtySys, std.sys.Env, std.os.Libc } {
+    needs { pty.PtySys, std.sys.Env, std.sys.Fs, std.os.Libc } {
     if app.tabs.len() >= CR_MAX_TABS { return false }
     let rows: u64 = app.rows
     let cols: u64 = app.cols
-    let opened: Option<pty.Pty> = cr_spawn_at(cwd, .None, rows, cols)
+    let opened: Option<pty.Pty> = cr_spawn_at(cwd, .None, rows, cols, app.config.shell)
     match opened {
         .Some(pt) => {
             let id: u32 = app.next_tab_id
             app.next_tab_id += 1u32
-            let term: vt.Terminal = cr_make_term(rows, cols, app.theme, app.config.mode)
+            let term: vt.Terminal = cr_make_term(rows, cols, app.theme, app.config.mode, app.config.scrollback)
             let tab: CrTab = cr_tab_make(move term, move pt, id, cwd, app.theme)
             let fd: i32 = tab.fd
             let win: u64 = tab.win
@@ -1708,10 +1730,10 @@ priv fn cr_run_screenshot(args: CrArgs, path: str) -> u8
         cr_write_err("crimson: failed to open native GPU capture target\n")
         return 1u8
     }
-    let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+    let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode, cfg.scrollback)
     let cellz: buf<u32> = std.buf.filled<u32>(cols * rows * 4u64, 0u32)
     if args.cmd is .Some(_) {
-        let opened: Option<pty.Pty> = cr_spawn(args, rows, cols)
+        let opened: Option<pty.Pty> = cr_spawn(args, rows, cols, cfg.shell)
         let .Some(p) = move opened else {
             cr_write_err("crimson: failed to start command\n")
             let _ = host.close()
@@ -1808,8 +1830,8 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
     let cw: u32 = mbuf.get(0u64)
     let ch: u32 = mbuf.get(1u64)
     let baseline: u32 = mbuf.get(2u64)
-    let cols: u64 = CR_DEFAULT_COLS
-    let view_rows: u64 = CR_DEFAULT_ROWS
+    let cols: u64 = if cfg.cols < 40u64 { 40u64 } else if cfg.cols > 300u64 { 300u64 } else { cfg.cols }
+    let view_rows: u64 = if cfg.rows < 12u64 { 30u64 } else if cfg.rows > 100u64 { 100u64 } else { cfg.rows }
     let win_w: u32 = cols.to_u32() * cw + CR_PAD_X * 2u32
     let win_h: u32 = view_rows.to_u32() * ch + CR_PAD_Y * 2u32
     let hidden: u64 = if std.sys.Env.var("CRIMSON_TEST_HIDDEN") is .Some(_) { 1u64 } else { 0u64 }
@@ -1843,19 +1865,19 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
         let i: u64 = 0u64
         while i < want {
             let cwd: str = restored.tabs[i].clone()
-            let opened: Option<pty.Pty> = cr_spawn_at(cwd, .None, rows, cols)
+            let opened: Option<pty.Pty> = cr_spawn_at(cwd, .None, rows, cols, cfg.shell)
             match opened {
                 .Some(pt) => {
-                    let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+                    let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode, cfg.scrollback)
                     let tab: CrTab = cr_tab_make(move term, move pt, next_id, cwd, theme)
                     next_id += 1u32
                     tabs.push(move tab)
                 }
                 .None => {
                     if cwd.len() > 0u64 {
-                        match cr_spawn_at("", .None, rows, cols) {
+                        match cr_spawn_at("", .None, rows, cols, cfg.shell) {
                             .Some(pt2) => {
-                                let term2: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+                                let term2: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode, cfg.scrollback)
                                 let tab2: CrTab = cr_tab_make(move term2, move pt2, next_id, "", theme)
                                 next_id += 1u32
                                 tabs.push(move tab2)
@@ -1873,19 +1895,19 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
             .Some(d) => d.clone(),
             .None => "",
         }
-        let opened: Option<pty.Pty> = cr_spawn(args, rows, cols)
+        let opened: Option<pty.Pty> = cr_spawn(args, rows, cols, cfg.shell)
         match opened {
             .Some(pt) => {
-                let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+                let term: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode, cfg.scrollback)
                 let tab: CrTab = cr_tab_make(move term, move pt, next_id, cwd, theme)
                 next_id += 1u32
                 tabs.push(move tab)
             }
             .None => {
                 if cwd.len() > 0u64 && cmd_mode {
-                    match cr_spawn_at("", args.cmd, rows, cols) {
+                    match cr_spawn_at("", args.cmd, rows, cols, cfg.shell) {
                         .Some(pt2) => {
-                            let term2: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode)
+                            let term2: vt.Terminal = cr_make_term(rows, cols, theme, cfg.mode, cfg.scrollback)
                             let tab2: CrTab = cr_tab_make(move term2, move pt2, next_id, "", theme)
                             next_id += 1u32
                             tabs.push(move tab2)
@@ -2100,9 +2122,14 @@ priv fn cr_run_interactive(args: CrArgs) -> u8
 
                 // 2. Cursor blink (static config overlay skips blink redraws).
                 if !config_open && now >= next_blink_ns {
-                    if app.focused { cursor_on = !cursor_on } else { cursor_on = true }
-                    next_blink_ns = now + CR_BLINK_NS
-                    app.dirty = true
+                    if app.config.blink {
+                        if app.focused { cursor_on = !cursor_on } else { cursor_on = true }
+                        next_blink_ns = now + CR_BLINK_NS
+                        app.dirty = true
+                    } else {
+                        if !cursor_on { cursor_on = true; app.dirty = true }
+                        next_blink_ns = now + 1_000_000_000u64
+                    }
                 }
                 app.cursor_on = cursor_on
 

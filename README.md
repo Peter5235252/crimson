@@ -38,7 +38,9 @@ Ocean, Evergreen, Amethyst, Cobalt, Graphite**) and are selected with the built-
 
 ![Crimson running a command through a real PTY](docs/crimson-shell.png)
 
-![Crimson's graphical theme selector](docs/crimson-config.png)
+![Crimson's graphical theme selector — Appearance page](docs/crimson-config.png)
+
+![Crimson's graphical theme selector — Terminal page](docs/crimson-config-terminal.png)
 
 ## Keyboard shortcuts
 
@@ -134,10 +136,10 @@ This is a new terminal written in a language that is itself new and early:
 - **Port parity was checked here.** During the migration, the pure-Blood host produced
   pixel-identical offscreen renders to the previous C host for the same PTY command and DSR query
   test, and the fullscreen toggle regression produced only `ok=1` frames.
-- **What is checked here:** `blood check`, 22 `blood test` cases (including PNG CRC32, key/mod
+- **What is checked here:** `blood check`, 23 `blood test` cases (including PNG CRC32, key/mod
   mapping, GPU ABI struct sizes, contrast of all sixteen themes, config parsing, command-buffer
   interception, embedded overlay rendering, session parsing, URL detection and headless
-  config-session save/mouse/key behavior),
+  config-session save/mouse/key behavior and terminal-settings selection),
   `blood lint` (our files clean), `./build.sh`, offscreen `--screenshot` renders through Vulkan,
   `crimson-config` headless rendering, hidden-window PTY auto-close and live config hot-reload
   tests (`CRIMSON_TEST_HIDDEN=1`), DSR reply handling, fullscreen toggling on KDE Wayland /
@@ -263,10 +265,22 @@ never opens a standalone selector window. `--screenshot <png>` remains as a head
 development/testing renderer. The embedded selector has mode cards, scheme cards, a live terminal
 preview with ANSI swatches and a contrast report. Click cards or use **←/→** to choose, **↑/↓** or
 **Tab** to switch rows, **R** to reset to Dark/Crimson, **Enter** to save and close, and **Esc** to
-close. Every change saves immediately to `$CRIMSON_CONFIG` if set, else
+close. **Tab** switches between two pages:
+
+- **Appearance (1/2):** Dark/Light mode, eight color schemes, live preview, palette and contrast
+  report.
+- **Terminal (2/2):** default shell (**Auto, Bash, Zsh, Fish, Sh**), cursor blink on/off,
+  scrollback lines (**500 / 1000 / 2000 / 5000**), and base window size (**80x24 / 100x30 /
+  120x34**).
+
+Every change saves immediately to `$CRIMSON_CONFIG` if set, else
 `$XDG_CONFIG_HOME/crimson/config`, else `~/.config/crimson/config`, and running Crimson windows
-hot-reload the change in real time (the config file is checked twice a second; embedded changes
-apply instantly). `--mode` and `--scheme` override the saved file for one invocation.
+hot-reload changes in real time (the config file is checked twice a second; embedded changes
+apply instantly). **These settings affect only Crimson:** choosing Bash/Zsh/Fish/Sh changes the
+shell spawned for new Crimson tabs (and sets `SHELL` only in those child processes); it never
+runs `chsh`, edits your login shell, or modifies another terminal. Shell and scrollback choices
+apply to new tabs, window size on the next launch, while appearance and cursor blink apply live.
+`--mode` and `--scheme` override the saved file for one invocation.
 
 ## Source layout
 
@@ -274,9 +288,9 @@ apply instantly). `--mode` and `--scheme` override the saved file for one invoca
 |---|---|
 | `main.blood` | CLI, tabs/session/search/hyperlinks, cell-grid builder (`cr_build_cells`), input handling, reply draining, render loop, headless capture |
 | `worker.blood` | `cr_pty_reader`: one shared worker for up to 8 tabs (POSIX `poll(2)` over all fds, Windows ConPTY handles), tagged chunks → unbounded channel + coalesced SDL wake |
-| `config.blood` | Config path/load/save (`CRIMSON_CONFIG`, XDG, HOME), embedded (`CrCfgSession`) `crimson-config` cell-grid UI, keyboard/mouse handlers and headless `--screenshot` render |
+| `config.blood` | Config path/load/save (`CRIMSON_CONFIG`, XDG, HOME), embedded two-page (`CrCfgSession`) `crimson-config` cell-grid UI (Appearance + Terminal settings), keyboard/mouse handlers and headless `--screenshot` render |
 | `session.blood` | Lightweight session file (`active`, per-tab cwd) load/save and parsing for tab restore |
-| `theme.blood` | Modes, schemes, palettes, contrast math, config text parse/format, `0xRRGGBB` packing, color mixing, xterm-256 resolution |
+| `theme.blood` | Modes, schemes, palettes, shell/scrollback/window option tables, contrast math, config text parse/format, `0xRRGGBB` packing, color mixing, xterm-256 resolution |
 | `theme_tests.blood` | Theme contrast, palette, config parsing, CLI parsing, title sanitizing and demo-text tests |
 | `host.blood` | `NativeHost`: SDL2 window/events/clipboard, FreeType glyph atlas + cache, quad builder, PNG writer, platform GPU dispatch, `HostWakeLive` |
 | `host_ffi.blood` | Extern services `Crt`, `Sdl`, `Ft`, `WinPty`, SDL/FreeType constants + FreeType LP64 offsets, raw-memory helpers |

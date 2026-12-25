@@ -54,11 +54,27 @@ pub enum CrScheme {
     Graphite,
 }
 
-/// User configuration persisted by `crimson-config`.
+/// Default interactive shell used only by Crimson-spawned tabs.
+@derive(Copy, Eq, Hash, Show)
+pub enum CrShell {
+    Auto,
+    Bash,
+    Zsh,
+    Fish,
+    Sh,
+}
+
+/// User configuration persisted by `crimson-config` (terminal-only; never touches the system
+/// login shell or other terminals).
 @derive(Copy, Eq, Show)
 pub struct CrConfig {
     pub mode: CrMode = .Dark,
     pub scheme: CrScheme = .Crimson,
+    pub shell: CrShell = .Auto,
+    pub blink: bool = true,
+    pub scrollback: u64 = 2000u64,
+    pub cols: u64 = 100u64,
+    pub rows: u64 = 30u64,
 }
 
 pub fn cr_mode_count() -> u64 {
@@ -126,6 +142,104 @@ pub fn cr_scheme_desc(scheme: CrScheme) -> str {
     }
 }
 
+pub fn cr_shell_count() -> u64 {
+    5u64
+}
+
+pub fn cr_shell_at(index: u64) -> CrShell {
+    match index {
+        1u64 => .Bash,
+        2u64 => .Zsh,
+        3u64 => .Fish,
+        4u64 => .Sh,
+        _ => .Auto,
+    }
+}
+
+pub fn cr_shell_name(shell: CrShell) -> str {
+    match shell {
+        .Auto => "Auto",
+        .Bash => "Bash",
+        .Zsh => "Zsh",
+        .Fish => "Fish",
+        .Sh => "Sh",
+    }
+}
+
+pub fn cr_shell_desc(shell: CrShell) -> str {
+    match shell {
+        .Auto => "Use parent SHELL or /bin/sh",
+        .Bash => "GNU Bash",
+        .Zsh => "Z shell",
+        .Fish => "Friendly interactive shell",
+        .Sh => "POSIX shell",
+    }
+}
+
+pub fn cr_parse_shell(text: str) -> Option<CrShell> {
+    let s: str = text.trim()
+    if cr_eq_ascii_ci(s, "auto") { return .Some(.Auto) }
+    if cr_eq_ascii_ci(s, "bash") { return .Some(.Bash) }
+    if cr_eq_ascii_ci(s, "zsh") { return .Some(.Zsh) }
+    if cr_eq_ascii_ci(s, "fish") { return .Some(.Fish) }
+    if cr_eq_ascii_ci(s, "sh") || cr_eq_ascii_ci(s, "posix") { return .Some(.Sh) }
+    .None
+}
+
+pub fn cr_scrollback_count() -> u64 {
+    4u64
+}
+
+pub fn cr_scrollback_at(index: u64) -> u64 {
+    match index {
+        0u64 => 500u64,
+        1u64 => 1_000u64,
+        3u64 => 5_000u64,
+        _ => 2_000u64,
+    }
+}
+
+pub fn cr_scrollback_index(lines: u64) -> u64 {
+    if lines == 500u64 { return 0u64 }
+    if lines == 1_000u64 { return 1u64 }
+    if lines == 5_000u64 { return 3u64 }
+    2u64
+}
+
+pub fn cr_window_count() -> u64 {
+    3u64
+}
+
+pub fn cr_window_cols(index: u64) -> u64 {
+    match index {
+        0u64 => 80u64,
+        2u64 => 120u64,
+        _ => 100u64,
+    }
+}
+
+pub fn cr_window_rows(index: u64) -> u64 {
+    match index {
+        0u64 => 24u64,
+        2u64 => 34u64,
+        _ => 30u64,
+    }
+}
+
+pub fn cr_window_name(index: u64) -> str {
+    match index {
+        0u64 => "Compact 80x24",
+        2u64 => "Wide 120x34",
+        _ => "Standard 100x30",
+    }
+}
+
+pub fn cr_window_index(cols: u64, rows: u64) -> u64 {
+    if cols == 80u64 && rows == 24u64 { return 0u64 }
+    if cols == 120u64 && rows == 34u64 { return 2u64 }
+    1u64
+}
+
 priv fn cr_ascii_lower_byte(b: u8) -> u8 {
     if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
 }
@@ -160,9 +274,9 @@ pub fn cr_parse_scheme(text: str) -> Option<CrScheme> {
     .None
 }
 
-/// Canonical `mode=dark` / `scheme=crimson` text for the config file.
+/// Canonical key=value text for the config file.
 pub fn cr_config_text(cfg: CrConfig) -> str {
-    let out: str = std.text.with_capacity(64u64)
+    let out: str = std.text.with_capacity(160u64)
     out.push("mode=")
     match cfg.mode {
         .Dark => out.push("dark"),
@@ -179,6 +293,22 @@ pub fn cr_config_text(cfg: CrConfig) -> str {
         .Cobalt => out.push("cobalt"),
         .Graphite => out.push("graphite"),
     }
+    out.push("\nshell=")
+    match cfg.shell {
+        .Auto => out.push("auto"),
+        .Bash => out.push("bash"),
+        .Zsh => out.push("zsh"),
+        .Fish => out.push("fish"),
+        .Sh => out.push("sh"),
+    }
+    out.push("\nblink=")
+    if cfg.blink { out.push("on") } else { out.push("off") }
+    out.push("\nscrollback=")
+    std.text.push_u64(mut out, cfg.scrollback)
+    out.push("\ncols=")
+    std.text.push_u64(mut out, cfg.cols)
+    out.push("\nrows=")
+    std.text.push_u64(mut out, cfg.rows)
     out.push("\n")
     out
 }
@@ -190,6 +320,16 @@ priv fn cr_find_eq(s: str) -> Option<u64> {
         i += 1u64
     }
     .None
+}
+
+priv fn cr_parse_u64_opt(text: str) -> Option<u64> {
+    let r: Option<u64> = try {
+        .Some(std.num.parse_u64(text)?)
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    r
 }
 
 /// Parses the small `key=value` config format; whitespace and `#` comments are ignored and
@@ -206,6 +346,26 @@ pub fn cr_config_parse(text: str) -> CrConfig {
                 if cr_parse_mode(val) is .Some(m) { cfg.mode = m }
             } else if cr_eq_ascii_ci(key, "scheme") {
                 if cr_parse_scheme(val) is .Some(sc) { cfg.scheme = sc }
+            } else if cr_eq_ascii_ci(key, "shell") {
+                if cr_parse_shell(val) is .Some(sh) { cfg.shell = sh }
+            } else if cr_eq_ascii_ci(key, "blink") {
+                if cr_eq_ascii_ci(val, "on") || cr_eq_ascii_ci(val, "true") || val == "1" {
+                    cfg.blink = true
+                } else if cr_eq_ascii_ci(val, "off") || cr_eq_ascii_ci(val, "false") || val == "0" {
+                    cfg.blink = false
+                }
+            } else if cr_eq_ascii_ci(key, "scrollback") {
+                if cr_parse_u64_opt(val) is .Some(n) {
+                    if n >= 100u64 && n <= 20_000u64 { cfg.scrollback = n }
+                }
+            } else if cr_eq_ascii_ci(key, "cols") {
+                if cr_parse_u64_opt(val) is .Some(n) {
+                    if n >= 40u64 && n <= 300u64 { cfg.cols = n }
+                }
+            } else if cr_eq_ascii_ci(key, "rows") {
+                if cr_parse_u64_opt(val) is .Some(n) {
+                    if n >= 12u64 && n <= 100u64 { cfg.rows = n }
+                }
             }
         }
     }

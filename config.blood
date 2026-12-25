@@ -125,13 +125,14 @@ priv struct CrCfgArgs {
     screenshot: Option<str> = .None,
     mode_override: Option<CrMode> = .None,
     scheme_override: Option<CrScheme> = .None,
+    page: u64 = 0u64,
     show_help: bool = false,
     show_version: bool = false,
     error: Option<str> = .None,
 }
 
 priv fn cr_cfg_usage() -> str {
-    "crimson-config is confined to Crimson: type `crimson-config` (or `crimson config`)\ninside a running Crimson terminal to open the embedded theme selector. Running it\nfrom another terminal is refused.\n\nHeadless development/testing options:\n  --mode <dark|light>    start on this mode (with --screenshot)\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  --screenshot <png>     render the selector headlessly and exit\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
+    "crimson-config is confined to Crimson: type `crimson-config` (or `crimson config`)\ninside a running Crimson terminal to open the embedded theme selector. Running it\nfrom another terminal is refused.\n\nHeadless development/testing options:\n  --mode <dark|light>    start on this mode (with --screenshot)\n  --scheme <name>        crimson | rosewood | ember | ocean | evergreen | amethyst | cobalt | graphite\n  --screenshot <png>     render the selector headlessly and exit\n  --page <appearance|terminal>  selector page for --screenshot\n  -V, --version          print version and exit\n  -h, --help             print this help and exit\n"
 }
 
 priv fn cr_cfg_parse_args(words: Vec<str>) -> CrCfgArgs {
@@ -150,6 +151,19 @@ priv fn cr_cfg_parse_args(words: Vec<str>) -> CrCfgArgs {
                 a.screenshot = .Some(words[i].clone())
             } else if a.error is .None {
                 a.error = .Some("--screenshot needs a path")
+            }
+        } else if w == "--page" {
+            if i + 1u64 < n {
+                i += 1u64
+                if cr_eq_ascii_ci(words[i], "terminal") {
+                    a.page = 1u64
+                } else if cr_eq_ascii_ci(words[i], "appearance") {
+                    a.page = 0u64
+                } else if a.error is .None {
+                    a.error = .Some("--page must be appearance or terminal")
+                }
+            } else if a.error is .None {
+                a.error = .Some("--page needs a value")
             }
         } else if w == "--mode" {
             if i + 1u64 < n {
@@ -341,6 +355,12 @@ priv fn cr_cfg_card_line(focused: bool, selected: bool, title: str) -> str {
 priv struct CrCfgApp {
     mode: CrMode = .Dark,
     scheme: CrScheme = .Crimson,
+    shell: CrShell = .Auto,
+    blink: bool = true,
+    scrollback: u64 = 2000u64,
+    cols: u64 = 100u64,
+    rows: u64 = 30u64,
+    page: u64 = 0u64,
     focus_row: u64 = 0u64,
     focus_col: u64 = 0u64,
     status: u32 = CFG_STATUS_INITIAL,
@@ -351,6 +371,12 @@ priv fn cr_cfg_app_new(cfg: CrConfig, path: str) -> CrCfgApp {
     let app: CrCfgApp = CrCfgApp {}
     app.mode = cfg.mode
     app.scheme = cfg.scheme
+    app.shell = cfg.shell
+    app.blink = cfg.blink
+    app.scrollback = cfg.scrollback
+    app.cols = cfg.cols
+    app.rows = cfg.rows
+    app.page = 0u64
     app.focus_row = 0u64
     app.focus_col = if cfg.mode is .Dark { 0u64 } else { 1u64 }
     app.status = CFG_STATUS_INITIAL
@@ -371,48 +397,136 @@ priv fn cr_cfg_scheme_index(scheme: CrScheme) -> u64 {
     }
 }
 
+priv fn cr_cfg_shell_index(shell: CrShell) -> u64 {
+    match shell {
+        .Auto => 0u64,
+        .Bash => 1u64,
+        .Zsh => 2u64,
+        .Fish => 3u64,
+        .Sh => 4u64,
+    }
+}
+
+priv fn cr_cfg_selected_col(app: CrCfgApp, row: u64) -> u64 {
+    if app.page == 0u64 {
+        if row == 0u64 { return if app.mode is .Dark { 0u64 } else { 1u64 } }
+        return cr_cfg_scheme_index(app.scheme)
+    }
+    if row == 0u64 { return cr_cfg_shell_index(app.shell) }
+    if row == 1u64 { return if app.blink { 0u64 } else { 1u64 } }
+    if row == 2u64 { return cr_scrollback_index(app.scrollback) }
+    cr_window_index(app.cols, app.rows)
+}
+
+priv fn cr_cfg_row_max(app: CrCfgApp) -> u64 {
+    if app.page == 0u64 { 1u64 } else { 3u64 }
+}
+
 priv fn cr_cfg_focus_to_row(mut app: CrCfgApp, row: u64) {
     app.focus_row = row
-    if row == 0u64 {
-        app.focus_col = if app.mode is .Dark { 0u64 } else { 1u64 }
-    } else {
-        app.focus_col = cr_cfg_scheme_index(app.scheme)
+    app.focus_col = cr_cfg_selected_col(app, row)
+}
+
+priv fn cr_cfg_config_current(app: CrCfgApp) -> CrConfig {
+    CrConfig {
+        mode: app.mode,
+        scheme: app.scheme,
+        shell: app.shell,
+        blink: app.blink,
+        scrollback: app.scrollback,
+        cols: app.cols,
+        rows: app.rows,
     }
 }
 
 priv fn cr_cfg_save_current(mut app: CrCfgApp) needs { std.sys.Fs } {
-    let cfg: CrConfig = CrConfig { mode: app.mode, scheme: app.scheme }
+    let cfg: CrConfig = cr_cfg_config_current(app)
     let ok: bool = cr_config_save_to(app.path, cfg)
     app.status = if ok { CFG_STATUS_SAVED } else { CFG_STATUS_FAILED }
 }
 
+priv fn cr_cfg_cycle_index(idx: u64, count: u64, dir: i32) -> u64 {
+    if count == 0u64 { return 0u64 }
+    if dir < 0i32 {
+        if idx == 0u64 { count - 1u64 } else { idx - 1u64 }
+    } else {
+        (idx + 1u64) % count
+    }
+}
+
 priv fn cr_cfg_move_choice(mut app: CrCfgApp, dir: i32) -> bool needs { std.sys.Fs } {
-    if app.focus_row == 0u64 {
-        if dir < 0i32 {
-            if app.mode is .Light {
-                app.mode = .Dark
-                app.focus_col = 0u64
+    if app.page == 0u64 {
+        if app.focus_row == 0u64 {
+            if dir < 0i32 {
+                if app.mode is .Light {
+                    app.mode = .Dark
+                    app.focus_col = 0u64
+                    cr_cfg_save_current(mut app)
+                    return true
+                }
+            } else if app.mode is .Dark {
+                app.mode = .Light
+                app.focus_col = 1u64
                 cr_cfg_save_current(mut app)
                 return true
             }
-        } else if app.mode is .Dark {
-            app.mode = .Light
-            app.focus_col = 1u64
-            cr_cfg_save_current(mut app)
-            return true
+            return false
         }
-        return false
+        let idx: u64 = cr_cfg_scheme_index(app.scheme)
+        let count: u64 = cr_scheme_count()
+        let next: u64 = cr_cfg_cycle_index(idx, count, dir)
+        app.scheme = cr_scheme_at(next)
+        app.focus_col = next
+        cr_cfg_save_current(mut app)
+        return true
     }
-    let idx: u64 = cr_cfg_scheme_index(app.scheme)
-    let count: u64 = cr_scheme_count()
-    let next: u64 = if dir < 0i32 { if idx == 0u64 { count - 1u64 } else { idx - 1u64 } } else { (idx + 1u64) % count }
-    app.scheme = cr_scheme_at(next)
+    if app.focus_row == 0u64 {
+        let idx: u64 = cr_cfg_shell_index(app.shell)
+        let next: u64 = cr_cfg_cycle_index(idx, cr_shell_count(), dir)
+        app.shell = cr_shell_at(next)
+        app.focus_col = next
+        cr_cfg_save_current(mut app)
+        return true
+    }
+    if app.focus_row == 1u64 {
+        app.blink = !app.blink
+        app.focus_col = if app.blink { 0u64 } else { 1u64 }
+        cr_cfg_save_current(mut app)
+        return true
+    }
+    if app.focus_row == 2u64 {
+        let idx: u64 = cr_scrollback_index(app.scrollback)
+        let next: u64 = cr_cfg_cycle_index(idx, cr_scrollback_count(), dir)
+        app.scrollback = cr_scrollback_at(next)
+        app.focus_col = next
+        cr_cfg_save_current(mut app)
+        return true
+    }
+    let idx: u64 = cr_window_index(app.cols, app.rows)
+    let next: u64 = cr_cfg_cycle_index(idx, cr_window_count(), dir)
+    app.cols = cr_window_cols(next)
+    app.rows = cr_window_rows(next)
     app.focus_col = next
     cr_cfg_save_current(mut app)
     true
 }
 
-/// Returns `CR_CFG_ACT_*` bits: close on Enter/Escape, changed when the saved palette changed.
+priv fn cr_cfg_reset_all(mut app: CrCfgApp) needs { std.sys.Fs } {
+    let def: CrConfig = CrConfig {}
+    app.mode = def.mode
+    app.scheme = def.scheme
+    app.shell = def.shell
+    app.blink = def.blink
+    app.scrollback = def.scrollback
+    app.cols = def.cols
+    app.rows = def.rows
+    app.page = 0u64
+    app.focus_row = 0u64
+    app.focus_col = 0u64
+    cr_cfg_save_current(mut app)
+}
+
+/// Returns `CR_CFG_ACT_*` bits: close on Enter/Escape, changed when the saved config changed.
 priv fn cr_cfg_handle_key(mut app: CrCfgApp, code: u32, cp: u32, mods: u32) -> u32 needs { std.sys.Fs } {
     let _ = mods
     if code == 4u32 { return CR_CFG_ACT_CLOSE }
@@ -422,63 +536,132 @@ priv fn cr_cfg_handle_key(mut app: CrCfgApp, code: u32, cp: u32, mods: u32) -> u
     }
     let act: u32 = 0u32
     if code == 9u32 {
-        if app.focus_row != 0u64 { cr_cfg_focus_to_row(mut app, 0u64) }
+        if app.focus_row > 0u64 { cr_cfg_focus_to_row(mut app, app.focus_row - 1u64) }
     } else if code == 10u32 {
-        if app.focus_row != 1u64 { cr_cfg_focus_to_row(mut app, 1u64) }
+        if app.focus_row < cr_cfg_row_max(app) { cr_cfg_focus_to_row(mut app, app.focus_row + 1u64) }
     } else if code == 2u32 {
-        cr_cfg_focus_to_row(mut app, if app.focus_row == 0u64 { 1u64 } else { 0u64 })
+        app.page = if app.page == 0u64 { 1u64 } else { 0u64 }
+        cr_cfg_focus_to_row(mut app, 0u64)
     } else if code == 7u32 {
         if cr_cfg_move_choice(mut app, -1i32) { act |= CR_CFG_ACT_CHANGED }
     } else if code == 8u32 {
         if cr_cfg_move_choice(mut app, 1i32) { act |= CR_CFG_ACT_CHANGED }
     } else if code == 0u32 && (cp == 114u32 || cp == 82u32) {
-        app.mode = .Dark
-        app.scheme = .Crimson
-        cr_cfg_focus_to_row(mut app, 0u64)
-        cr_cfg_save_current(mut app)
+        cr_cfg_reset_all(mut app)
         act |= CR_CFG_ACT_CHANGED
     }
     act
 }
 
+priv fn cr_cfg_hit_card(col: u64, row: u64, y: u64, x0: u64, w: u64, step: u64, count: u64) -> Option<u64> {
+    if row != y || col < x0 { return .None }
+    let rel: u64 = col - x0
+    let k: u64 = rel / step
+    if k >= count { return .None }
+    if rel % step >= w { return .None }
+    .Some(k)
+}
+
 priv fn cr_cfg_handle_mouse(mut app: CrCfgApp, col: u64, row: u64) -> bool needs { std.sys.Fs } {
-    if row == 5u64 || row == 6u64 {
-        if col >= 4u64 && col < 40u64 {
-            app.focus_row = 0u64
-            app.focus_col = 0u64
-            if app.mode is .Light {
-                app.mode = .Dark
-                cr_cfg_save_current(mut app)
-                return true
-            }
-        } else if col >= 44u64 && col < 80u64 {
-            app.focus_row = 0u64
-            app.focus_col = 1u64
-            if app.mode is .Dark {
-                app.mode = .Light
-                cr_cfg_save_current(mut app)
-                return true
-            }
-        }
-        return false
-    }
-    if row == 9u64 || row == 10u64 {
-        if col >= 4u64 && col < 79u64 {
-            let base: u64 = if row == 9u64 { 0u64 } else { 4u64 }
-            let col_i: u64 = (col - 4u64) / 19u64
-            let k: u64 = base + col_i
-            let x0: u64 = 4u64 + col_i * 19u64
-            if k < cr_scheme_count() && col >= x0 && col < x0 + 18u64 {
-                let sc: CrScheme = cr_scheme_at(k)
-                app.focus_row = 1u64
-                app.focus_col = k
-                if !(app.scheme == sc) {
-                    app.scheme = sc
+    if app.page == 0u64 {
+        if row == 5u64 || row == 6u64 {
+            if col >= 4u64 && col < 40u64 {
+                app.focus_row = 0u64
+                app.focus_col = 0u64
+                if app.mode is .Light {
+                    app.mode = .Dark
+                    cr_cfg_save_current(mut app)
+                    return true
+                }
+            } else if col >= 44u64 && col < 80u64 {
+                app.focus_row = 0u64
+                app.focus_col = 1u64
+                if app.mode is .Dark {
+                    app.mode = .Light
                     cr_cfg_save_current(mut app)
                     return true
                 }
             }
+            return false
         }
+        if row == 9u64 || row == 10u64 {
+            if col >= 4u64 && col < 79u64 {
+                let base: u64 = if row == 9u64 { 0u64 } else { 4u64 }
+                let col_i: u64 = (col - 4u64) / 19u64
+                let k: u64 = base + col_i
+                let x0: u64 = 4u64 + col_i * 19u64
+                if k < cr_scheme_count() && col >= x0 && col < x0 + 18u64 {
+                    let sc: CrScheme = cr_scheme_at(k)
+                    app.focus_row = 1u64
+                    app.focus_col = k
+                    if !(app.scheme == sc) {
+                        app.scheme = sc
+                        cr_cfg_save_current(mut app)
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+    // Terminal page.
+    match cr_cfg_hit_card(col, row, 5u64, 4u64, 14u64, 15u64, cr_shell_count()) {
+        .Some(k) => {
+            let sh: CrShell = cr_shell_at(k)
+            app.focus_row = 0u64
+            app.focus_col = k
+            if !(app.shell == sh) {
+                app.shell = sh
+                cr_cfg_save_current(mut app)
+                return true
+            }
+            return false
+        }
+        .None => {}
+    }
+    match cr_cfg_hit_card(col, row, 9u64, 4u64, 18u64, 19u64, 2u64) {
+        .Some(k) => {
+            let b: bool = k == 0u64
+            app.focus_row = 1u64
+            app.focus_col = k
+            if app.blink != b {
+                app.blink = b
+                cr_cfg_save_current(mut app)
+                return true
+            }
+            return false
+        }
+        .None => {}
+    }
+    match cr_cfg_hit_card(col, row, 12u64, 4u64, 18u64, 19u64, cr_scrollback_count()) {
+        .Some(k) => {
+            let n: u64 = cr_scrollback_at(k)
+            app.focus_row = 2u64
+            app.focus_col = k
+            if app.scrollback != n {
+                app.scrollback = n
+                cr_cfg_save_current(mut app)
+                return true
+            }
+            return false
+        }
+        .None => {}
+    }
+    match cr_cfg_hit_card(col, row, 16u64, 4u64, 23u64, 25u64, cr_window_count()) {
+        .Some(k) => {
+            let nc: u64 = cr_window_cols(k)
+            let nr: u64 = cr_window_rows(k)
+            app.focus_row = 3u64
+            app.focus_col = k
+            if app.cols != nc || app.rows != nr {
+                app.cols = nc
+                app.rows = nr
+                cr_cfg_save_current(mut app)
+                return true
+            }
+            return false
+        }
+        .None => {}
     }
     false
 }
@@ -520,112 +703,183 @@ priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64
 
     // Header.
     let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 1u64, "CRIMSON", t.cursor, p.base_bg, CFG_F_BOLD)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 13u64, 1u64, "theme selector", p.dim, p.base_bg, 0u32)
+    let subtitle: str = if app.page == 0u64 { "theme selector" } else { "terminal settings" }
+    let _ = cr_cfg_put_text(mut cells, cols, rows, 13u64, 1u64, subtitle, p.dim, p.base_bg, 0u32)
+    let page_label: str = if app.page == 0u64 { "1/2  Appearance" } else { "2/2  Terminal" }
+    let _ = cr_cfg_put_text(mut cells, cols, rows, 62u64, 1u64, page_label, p.dim, p.base_bg, 0u32)
     cr_cfg_rule(mut cells, cols, rows, 4u64, 2u64, 76u64, p.border, p.base_bg)
 
-    // Mode cards.
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 4u64, "MODE", t.cursor, p.base_bg, CFG_F_BOLD)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 10u64, 4u64, "choose Dark or Light", p.dim, p.base_bg, 0u32)
-    let mode_i: u64 = 0u64
-    while mode_i < cr_mode_count() {
-        let mode: CrMode = cr_mode_at(mode_i)
-        let mode_x: u64 = 4u64 + mode_i * 40u64
-        cr_cfg_draw_card(
-            mut cells, cols, rows, mode_x, 5u64, 36u64, 2u64,
-            cr_mode_name(mode), cr_mode_desc(mode),
-            app.mode == mode, app.focus_row == 0u64 && app.focus_col == mode_i,
-            t, p,
-        )
-        mode_i += 1u64
-    }
+    if app.page == 0u64 {
+        // Mode cards.
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 4u64, "MODE", t.cursor, p.base_bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 10u64, 4u64, "choose Dark or Light", p.dim, p.base_bg, 0u32)
+        let mode_i: u64 = 0u64
+        while mode_i < cr_mode_count() {
+            let mode: CrMode = cr_mode_at(mode_i)
+            let mode_x: u64 = 4u64 + mode_i * 40u64
+            cr_cfg_draw_card(
+                mut cells, cols, rows, mode_x, 5u64, 36u64, 2u64,
+                cr_mode_name(mode), cr_mode_desc(mode),
+                app.mode == mode, app.focus_row == 0u64 && app.focus_col == mode_i,
+                t, p,
+            )
+            mode_i += 1u64
+        }
 
-    // Scheme cards: two compact rows of four.
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 8u64, "COLOR SCHEME", t.cursor, p.base_bg, CFG_F_BOLD)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 18u64, 8u64, "pick an accent family", p.dim, p.base_bg, 0u32)
-    let sc_i: u64 = 0u64
-    while sc_i < cr_scheme_count() {
-        let sc: CrScheme = cr_scheme_at(sc_i)
-        let sc_col: u64 = sc_i % 4u64
-        let sc_row: u64 = if sc_i < 4u64 { 9u64 } else { 10u64 }
-        let sc_x: u64 = 4u64 + sc_col * 19u64
-        cr_cfg_draw_card(
-            mut cells, cols, rows, sc_x, sc_row, 18u64, 1u64,
-            cr_scheme_name(sc), "",
-            app.scheme == sc, app.focus_row == 1u64 && app.focus_col == sc_i,
-            t, p,
-        )
-        sc_i += 1u64
-    }
-    let sel_x: u64 = cr_cfg_put_text(mut cells, cols, rows, 4u64, 11u64, "Selected: ", p.dim, p.base_bg, 0u32)
-    let sel_x2: u64 = cr_cfg_put_text(mut cells, cols, rows, sel_x, 11u64, cr_scheme_name(app.scheme), t.cursor, p.base_bg, CFG_F_BOLD)
-    let sel_x3: u64 = cr_cfg_put_text(mut cells, cols, rows, sel_x2, 11u64, " — ", p.dim, p.base_bg, 0u32)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, sel_x3, 11u64, cr_scheme_desc(app.scheme), p.dim, p.base_bg, 0u32)
+        // Scheme cards: two compact rows of four.
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 8u64, "COLOR SCHEME", t.cursor, p.base_bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 18u64, 8u64, "pick an accent family", p.dim, p.base_bg, 0u32)
+        let sc_i: u64 = 0u64
+        while sc_i < cr_scheme_count() {
+            let sc: CrScheme = cr_scheme_at(sc_i)
+            let sc_col: u64 = sc_i % 4u64
+            let sc_row: u64 = if sc_i < 4u64 { 9u64 } else { 10u64 }
+            let sc_x: u64 = 4u64 + sc_col * 19u64
+            cr_cfg_draw_card(
+                mut cells, cols, rows, sc_x, sc_row, 18u64, 1u64,
+                cr_scheme_name(sc), "",
+                app.scheme == sc, app.focus_row == 1u64 && app.focus_col == sc_i,
+                t, p,
+            )
+            sc_i += 1u64
+        }
+        let sel_x: u64 = cr_cfg_put_text(mut cells, cols, rows, 4u64, 11u64, "Selected: ", p.dim, p.base_bg, 0u32)
+        let sel_x2: u64 = cr_cfg_put_text(mut cells, cols, rows, sel_x, 11u64, cr_scheme_name(app.scheme), t.cursor, p.base_bg, CFG_F_BOLD)
+        let sel_x3: u64 = cr_cfg_put_text(mut cells, cols, rows, sel_x2, 11u64, " — ", p.dim, p.base_bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, sel_x3, 11u64, cr_scheme_desc(app.scheme), p.dim, p.base_bg, 0u32)
 
-    // Live terminal preview.
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 12u64, "PREVIEW", t.cursor, p.base_bg, CFG_F_BOLD)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 13u64, 12u64, "live sample of the active palette", p.dim, p.base_bg, 0u32)
-    cr_cfg_fill(mut cells, cols, rows, 4u64, 13u64, 76u64, 8u64, t.bg, t.bg)
-    let bar_r: u64 = 13u64
-    while bar_r < 21u64 {
-        cr_cfg_set(mut cells, cols, rows, 4u64, bar_r, 0x2502u32, p.border, t.bg, 0u32)
-        cr_cfg_set(mut cells, cols, rows, 79u64, bar_r, 0x2502u32, p.border, t.bg, 0u32)
-        bar_r += 1u64
-    }
-    let panel_dim: CrRgb = t.fg.mix(t.bg, 0.35f32)
-    let px: u64 = cr_cfg_put_text(mut cells, cols, rows, 6u64, 13u64, "user@crimson", t.ansi[6u64], t.bg, 0u32)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, px + 2u64, 13u64, "~/Projects/crimson", panel_dim, t.bg, 0u32)
-    let px2: u64 = cr_cfg_put_text(mut cells, cols, rows, 6u64, 14u64, "❯ ", t.cursor, t.bg, CFG_F_BOLD)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, px2, 14u64, "ls --color", t.fg, t.bg, 0u32)
-    let px3: u64 = cr_cfg_put_text(mut cells, cols, rows, 6u64, 15u64, "src/  docs/  ", t.ansi[4u64], t.bg, 0u32)
-    let px4: u64 = cr_cfg_put_text(mut cells, cols, rows, px3, 15u64, "theme.blood", t.ansi[3u64], t.bg, 0u32)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, px4, 15u64, "  README.md  build.sh", t.fg, t.bg, 0u32)
-    let px5: u64 = cr_cfg_put_text(mut cells, cols, rows, 6u64, 16u64, "❯ ", t.cursor, t.bg, CFG_F_BOLD)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, px5, 16u64, "echo Readable by default", t.fg, t.bg, 0u32)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 6u64, 17u64, "Readable by default. Long sessions stay comfortable.", t.fg, t.bg, 0u32)
-    let sw_x: u64 = 6u64
-    let sw_i: u64 = 0u64
-    while sw_i < 16u64 {
-        cr_cfg_swatch(mut cells, cols, rows, sw_x + sw_i * 2u64, 18u64, 2u64, t.ansi[sw_i])
-        sw_i += 1u64
-    }
-    let _ = cr_cfg_put_text(mut cells, cols, rows, sw_x + 34u64, 18u64, "ANSI palette", panel_dim, t.bg, 0u32)
-    let sel_bg: CrRgb = t.bg.mix(t.selection_bg, t.selection_alpha)
-    cr_cfg_fill(mut cells, cols, rows, 6u64, 19u64, 10u64, 1u64, t.fg, sel_bg)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 6u64, 19u64, " Selected ", t.fg, sel_bg, 0u32)
-    cr_cfg_swatch(mut cells, cols, rows, 16u64, 19u64, 1u64, t.cursor)
-    let sx: u64 = 18u64
-    let sx1: u64 = cr_cfg_put_text(mut cells, cols, rows, sx, 19u64, "link", t.link_color, t.bg, CFG_F_UNDERLINE)
-    let sx2: u64 = cr_cfg_put_text(mut cells, cols, rows, sx1 + 2u64, 19u64, "error", t.ansi[1u64], t.bg, 0u32)
-    let sx3: u64 = cr_cfg_put_text(mut cells, cols, rows, sx2 + 2u64, 19u64, "ok", t.ansi[2u64], t.bg, 0u32)
-    let sx4: u64 = cr_cfg_put_text(mut cells, cols, rows, sx3 + 2u64, 19u64, "warn", t.ansi[3u64], t.bg, 0u32)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, sx4 + 2u64, 19u64, "accent", t.cursor, t.bg, 0u32)
-    let theme_line: str = "theme: ${cr_mode_name(app.mode)} · ${cr_scheme_name(app.scheme)}"
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 6u64, 20u64, theme_line, panel_dim, t.bg, 0u32)
+        // Live terminal preview.
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 12u64, "PREVIEW", t.cursor, p.base_bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 13u64, 12u64, "live sample of the active palette", p.dim, p.base_bg, 0u32)
+        cr_cfg_fill(mut cells, cols, rows, 4u64, 13u64, 76u64, 8u64, t.bg, t.bg)
+        let bar_r: u64 = 13u64
+        while bar_r < 21u64 {
+            cr_cfg_set(mut cells, cols, rows, 4u64, bar_r, 0x2502u32, p.border, t.bg, 0u32)
+            cr_cfg_set(mut cells, cols, rows, 79u64, bar_r, 0x2502u32, p.border, t.bg, 0u32)
+            bar_r += 1u64
+        }
+        let panel_dim: CrRgb = t.fg.mix(t.bg, 0.35f32)
+        let px: u64 = cr_cfg_put_text(mut cells, cols, rows, 6u64, 13u64, "user@crimson", t.ansi[6u64], t.bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, px + 2u64, 13u64, "~/Projects/crimson", panel_dim, t.bg, 0u32)
+        let px2: u64 = cr_cfg_put_text(mut cells, cols, rows, 6u64, 14u64, "❯ ", t.cursor, t.bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, px2, 14u64, "ls --color", t.fg, t.bg, 0u32)
+        let px3: u64 = cr_cfg_put_text(mut cells, cols, rows, 6u64, 15u64, "src/  docs/  ", t.ansi[4u64], t.bg, 0u32)
+        let px4: u64 = cr_cfg_put_text(mut cells, cols, rows, px3, 15u64, "theme.blood", t.ansi[3u64], t.bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, px4, 15u64, "  README.md  build.sh", t.fg, t.bg, 0u32)
+        let px5: u64 = cr_cfg_put_text(mut cells, cols, rows, 6u64, 16u64, "❯ ", t.cursor, t.bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, px5, 16u64, "echo Readable by default", t.fg, t.bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 6u64, 17u64, "Readable by default. Long sessions stay comfortable.", t.fg, t.bg, 0u32)
+        let sw_x: u64 = 6u64
+        let sw_i: u64 = 0u64
+        while sw_i < 16u64 {
+            cr_cfg_swatch(mut cells, cols, rows, sw_x + sw_i * 2u64, 18u64, 2u64, t.ansi[sw_i])
+            sw_i += 1u64
+        }
+        let _ = cr_cfg_put_text(mut cells, cols, rows, sw_x + 34u64, 18u64, "ANSI palette", panel_dim, t.bg, 0u32)
+        let sel_bg: CrRgb = t.bg.mix(t.selection_bg, t.selection_alpha)
+        cr_cfg_fill(mut cells, cols, rows, 6u64, 19u64, 10u64, 1u64, t.fg, sel_bg)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 6u64, 19u64, " Selected ", t.fg, sel_bg, 0u32)
+        cr_cfg_swatch(mut cells, cols, rows, 16u64, 19u64, 1u64, t.cursor)
+        let sx: u64 = 18u64
+        let sx1: u64 = cr_cfg_put_text(mut cells, cols, rows, sx, 19u64, "link", t.link_color, t.bg, CFG_F_UNDERLINE)
+        let sx2: u64 = cr_cfg_put_text(mut cells, cols, rows, sx1 + 2u64, 19u64, "error", t.ansi[1u64], t.bg, 0u32)
+        let sx3: u64 = cr_cfg_put_text(mut cells, cols, rows, sx2 + 2u64, 19u64, "ok", t.ansi[2u64], t.bg, 0u32)
+        let sx4: u64 = cr_cfg_put_text(mut cells, cols, rows, sx3 + 2u64, 19u64, "warn", t.ansi[3u64], t.bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, sx4 + 2u64, 19u64, "accent", t.cursor, t.bg, 0u32)
+        let theme_line: str = "theme: ${cr_mode_name(app.mode)} · ${cr_scheme_name(app.scheme)}"
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 6u64, 20u64, theme_line, panel_dim, t.bg, 0u32)
 
-    // Palette and contrast facts.
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 22u64, "PALETTE", t.cursor, p.base_bg, CFG_F_BOLD)
-    let pal_x: u64 = 13u64
-    let px_a: u64 = cr_cfg_put_text(mut cells, cols, rows, pal_x, 22u64, "Ink ", p.dim, p.base_bg, 0u32)
-    cr_cfg_swatch(mut cells, cols, rows, px_a, 22u64, 2u64, t.fg)
-    let ink_hex: str = cr_cfg_hex(t.fg)
-    let px_b: u64 = cr_cfg_put_text(mut cells, cols, rows, px_a + 2u64, 22u64, " $ink_hex   ", p.dim, p.base_bg, 0u32)
-    let px_c: u64 = cr_cfg_put_text(mut cells, cols, rows, px_b, 22u64, "Ground ", p.dim, p.base_bg, 0u32)
-    cr_cfg_swatch(mut cells, cols, rows, px_c, 22u64, 2u64, t.bg)
-    let bg_hex: str = cr_cfg_hex(t.bg)
-    let px_d: u64 = cr_cfg_put_text(mut cells, cols, rows, px_c + 2u64, 22u64, " $bg_hex   ", p.dim, p.base_bg, 0u32)
-    let px_e: u64 = cr_cfg_put_text(mut cells, cols, rows, px_d, 22u64, "Cursor ", p.dim, p.base_bg, 0u32)
-    cr_cfg_swatch(mut cells, cols, rows, px_e, 22u64, 2u64, t.cursor)
-    let cur_hex: str = cr_cfg_hex(t.cursor)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, px_e + 2u64, 22u64, " $cur_hex", p.dim, p.base_bg, 0u32)
+        // Palette and contrast facts.
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 22u64, "PALETTE", t.cursor, p.base_bg, CFG_F_BOLD)
+        let pal_x: u64 = 13u64
+        let px_a: u64 = cr_cfg_put_text(mut cells, cols, rows, pal_x, 22u64, "Ink ", p.dim, p.base_bg, 0u32)
+        cr_cfg_swatch(mut cells, cols, rows, px_a, 22u64, 2u64, t.fg)
+        let ink_hex: str = cr_cfg_hex(t.fg)
+        let px_b: u64 = cr_cfg_put_text(mut cells, cols, rows, px_a + 2u64, 22u64, " $ink_hex   ", p.dim, p.base_bg, 0u32)
+        let px_c: u64 = cr_cfg_put_text(mut cells, cols, rows, px_b, 22u64, "Ground ", p.dim, p.base_bg, 0u32)
+        cr_cfg_swatch(mut cells, cols, rows, px_c, 22u64, 2u64, t.bg)
+        let bg_hex: str = cr_cfg_hex(t.bg)
+        let px_d: u64 = cr_cfg_put_text(mut cells, cols, rows, px_c + 2u64, 22u64, " $bg_hex   ", p.dim, p.base_bg, 0u32)
+        let px_e: u64 = cr_cfg_put_text(mut cells, cols, rows, px_d, 22u64, "Cursor ", p.dim, p.base_bg, 0u32)
+        cr_cfg_swatch(mut cells, cols, rows, px_e, 22u64, 2u64, t.cursor)
+        let cur_hex: str = cr_cfg_hex(t.cursor)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, px_e + 2u64, 22u64, " $cur_hex", p.dim, p.base_bg, 0u32)
 
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 23u64, "CONTRAST", t.cursor, p.base_bg, CFG_F_BOLD)
-    let body_r: str = cr_cfg_ratio(t.fg, t.bg)
-    let cur_r: str = cr_cfg_ratio(t.cursor, t.bg)
-    let link_r: str = cr_cfg_ratio(t.link_color, t.bg)
-    let red_r: str = cr_cfg_ratio(t.ansi[1u64], t.bg)
-    let grade: str = if t.fg.contrast(t.bg) >= 7.0f32 { "AAA" } else if t.fg.contrast(t.bg) >= 4.5f32 { "AA" } else { "low" }
-    let contrast_line: str = "body ${body_r}:1 ${grade}   cursor ${cur_r}:1   link ${link_r}:1   ANSI red ${red_r}:1"
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 13u64, 23u64, contrast_line, p.base_fg, p.base_bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 23u64, "CONTRAST", t.cursor, p.base_bg, CFG_F_BOLD)
+        let body_r: str = cr_cfg_ratio(t.fg, t.bg)
+        let cur_r: str = cr_cfg_ratio(t.cursor, t.bg)
+        let link_r: str = cr_cfg_ratio(t.link_color, t.bg)
+        let red_r: str = cr_cfg_ratio(t.ansi[1u64], t.bg)
+        let grade: str = if t.fg.contrast(t.bg) >= 7.0f32 { "AAA" } else if t.fg.contrast(t.bg) >= 4.5f32 { "AA" } else { "low" }
+        let contrast_line: str = "body ${body_r}:1 ${grade}   cursor ${cur_r}:1   link ${link_r}:1   ANSI red ${red_r}:1"
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 13u64, 23u64, contrast_line, p.base_fg, p.base_bg, 0u32)
+    } else {
+        // Shell cards.
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 4u64, "SHELL", t.cursor, p.base_bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 10u64, 4u64, "default shell for new Crimson tabs only", p.dim, p.base_bg, 0u32)
+        let sh_i: u64 = 0u64
+        while sh_i < cr_shell_count() {
+            let sh: CrShell = cr_shell_at(sh_i)
+            let sh_x: u64 = 4u64 + sh_i * 15u64
+            cr_cfg_draw_card(
+                mut cells, cols, rows, sh_x, 5u64, 14u64, 1u64,
+                cr_shell_name(sh), "",
+                app.shell == sh, app.focus_row == 0u64 && app.focus_col == sh_i,
+                t, p,
+            )
+            sh_i += 1u64
+        }
+        let sh_x0: u64 = cr_cfg_put_text(mut cells, cols, rows, 4u64, 6u64, "Selected: ", p.dim, p.base_bg, 0u32)
+        let sh_x1: u64 = cr_cfg_put_text(mut cells, cols, rows, sh_x0, 6u64, cr_shell_name(app.shell), t.cursor, p.base_bg, CFG_F_BOLD)
+        let sh_x2: u64 = cr_cfg_put_text(mut cells, cols, rows, sh_x1, 6u64, " — ", p.dim, p.base_bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, sh_x2, 6u64, cr_shell_desc(app.shell), p.dim, p.base_bg, 0u32)
+
+        // Cursor blink cards.
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 8u64, "CURSOR BLINK", t.cursor, p.base_bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 18u64, 8u64, "blink or keep the cursor solid", p.dim, p.base_bg, 0u32)
+        let on_x: u64 = 4u64
+        cr_cfg_draw_card(mut cells, cols, rows, on_x, 9u64, 18u64, 1u64, "On", "", app.blink, app.focus_row == 1u64 && app.focus_col == 0u64, t, p)
+        cr_cfg_draw_card(mut cells, cols, rows, on_x + 19u64, 9u64, 18u64, 1u64, "Off", "", !app.blink, app.focus_row == 1u64 && app.focus_col == 1u64, t, p)
+
+        // Scrollback cards.
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 11u64, "SCROLLBACK", t.cursor, p.base_bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 16u64, 11u64, "lines kept per tab (new tabs)", p.dim, p.base_bg, 0u32)
+        let sb_i: u64 = 0u64
+        while sb_i < cr_scrollback_count() {
+            let n: u64 = cr_scrollback_at(sb_i)
+            let ntext: str = "${n}"
+            let sb_x: u64 = 4u64 + sb_i * 19u64
+            cr_cfg_draw_card(
+                mut cells, cols, rows, sb_x, 12u64, 18u64, 1u64, ntext, "",
+                app.scrollback == n, app.focus_row == 2u64 && app.focus_col == sb_i, t, p,
+            )
+            sb_i += 1u64
+        }
+        let sb_desc: str = "Selected: ${app.scrollback} lines — cold pages compress on idle"
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 13u64, sb_desc, p.dim, p.base_bg, 0u32)
+
+        // Window size cards.
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 15u64, "WINDOW SIZE", t.cursor, p.base_bg, CFG_F_BOLD)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 17u64, 15u64, "base size for new Crimson windows", p.dim, p.base_bg, 0u32)
+        let w_i: u64 = 0u64
+        while w_i < cr_window_count() {
+            let wc: u64 = cr_window_cols(w_i)
+            let wr: u64 = cr_window_rows(w_i)
+            let w_x: u64 = 4u64 + w_i * 25u64
+            cr_cfg_draw_card(
+                mut cells, cols, rows, w_x, 16u64, 23u64, 1u64, cr_window_name(w_i), "",
+                app.cols == wc && app.rows == wr, app.focus_row == 3u64 && app.focus_col == w_i, t, p,
+            )
+            w_i += 1u64
+        }
+        let w_desc: str = "Selected: ${app.cols}x${app.rows} — applied on the next launch"
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 17u64, w_desc, p.dim, p.base_bg, 0u32)
+
+        let blink_txt: str = if app.blink { "on" } else { "off" }
+        let active_line: str = "Active: ${cr_shell_name(app.shell)}  ·  blink ${blink_txt}  ·  ${app.scrollback} lines  ·  ${app.cols}x${app.rows}"
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 19u64, active_line, p.base_fg, p.base_bg, 0u32)
+        let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 20u64, "Crimson-only: never changes your login shell or other terminals.", p.dim, p.base_bg, 0u32)
+    }
 
     // Footer.
     cr_cfg_rule(mut cells, cols, rows, 4u64, 25u64, 76u64, p.border, p.base_bg)
@@ -634,8 +888,13 @@ priv fn cr_cfg_build_cells(app: CrCfgApp, mut cells: [u32], cols: u64, rows: u64
     let shown_path: str = if app.path.len() > 0u64 { cr_cfg_short_path(app.path, 52u64) } else { "(set XDG_CONFIG_HOME or HOME)" }
     let status_line: str = std.text.concat(status_prefix, shown_path)
     let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 26u64, status_line, status_fg, p.base_bg, 0u32)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 27u64, "  ←/→ choose  ↑/↓ row  Tab row  Enter save & close  R reset  Esc close", p.dim, p.base_bg, 0u32)
-    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 28u64, "  Changes save automatically and apply live to Crimson windows.", p.dim, p.base_bg, 0u32)
+    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 27u64, "  ←/→ choose  ↑/↓ row  Tab section  Enter save & close  R reset  Esc close", p.dim, p.base_bg, 0u32)
+    let note: str = if app.page == 0u64 {
+        "  Appearance changes apply live to Crimson windows."
+    } else {
+        "  Shell/history apply to new tabs; window size to new windows."
+    }
+    let _ = cr_cfg_put_text(mut cells, cols, rows, 4u64, 28u64, note, p.dim, p.base_bg, 0u32)
 }
 
 // ---------------------------------------------------------------------------
@@ -653,24 +912,30 @@ pub fn cr_cfg_session_new(cfg: CrConfig, path: str) -> CrCfgSession {
 pub fn cr_cfg_session_reset(mut s: CrCfgSession, cfg: CrConfig) {
     s.app.mode = cfg.mode
     s.app.scheme = cfg.scheme
+    s.app.shell = cfg.shell
+    s.app.blink = cfg.blink
+    s.app.scrollback = cfg.scrollback
+    s.app.cols = cfg.cols
+    s.app.rows = cfg.rows
+    s.app.page = 0u64
     s.app.focus_row = 0u64
     s.app.focus_col = if cfg.mode is .Dark { 0u64 } else { 1u64 }
     s.app.status = CFG_STATUS_INITIAL
 }
 
 pub fn cr_cfg_session_sync(mut s: CrCfgSession, cfg: CrConfig) {
-    if s.app.mode == cfg.mode && s.app.scheme == cfg.scheme { return }
     s.app.mode = cfg.mode
     s.app.scheme = cfg.scheme
-    if s.app.focus_row == 0u64 {
-        s.app.focus_col = if cfg.mode is .Dark { 0u64 } else { 1u64 }
-    } else {
-        s.app.focus_col = cr_cfg_scheme_index(cfg.scheme)
-    }
+    s.app.shell = cfg.shell
+    s.app.blink = cfg.blink
+    s.app.scrollback = cfg.scrollback
+    s.app.cols = cfg.cols
+    s.app.rows = cfg.rows
+    s.app.focus_col = cr_cfg_selected_col(s.app, s.app.focus_row)
 }
 
 pub fn cr_cfg_session_config(s: CrCfgSession) -> CrConfig {
-    CrConfig { mode: s.app.mode, scheme: s.app.scheme }
+    cr_cfg_config_current(s.app)
 }
 
 pub fn cr_cfg_session_key(mut s: CrCfgSession, code: u32, cp: u32, mods: u32) -> u32 needs { std.sys.Fs } {
@@ -735,7 +1000,7 @@ pub fn cr_cfg_session_render(s: CrCfgSession, mut scratch: [u32], mut dst: [u32]
 // Window loops
 // ---------------------------------------------------------------------------
 
-priv fn cr_cfg_run_screenshot(initial: CrConfig, path: str, shot_path: str) -> u8
+priv fn cr_cfg_run_screenshot(initial: CrConfig, path: str, shot_path: str, page: u64) -> u8
     needs { std.Unsafe, Crt, Sdl, Ft, Vk, Mac, D12, std.sys.Fs, std.sys.Stdio }
 {
     let host: NativeHost = NativeHost.new()
@@ -759,6 +1024,8 @@ priv fn cr_cfg_run_screenshot(initial: CrConfig, path: str, shot_path: str) -> u
         return 1u8
     }
     let app: CrCfgApp = cr_cfg_app_new(initial, path)
+    app.page = page
+    cr_cfg_focus_to_row(mut app, 0u64)
     let cells: Vec<u32> = Vec.filled<u32>(cols * rows * 4u64, 0u32)
     let cv: [u32] = cells.items.slice_mut(0u64, cols * rows * 4u64)
     cr_cfg_build_cells(app, mut cv, cols, rows)
@@ -800,7 +1067,7 @@ pub fn cr_run_config(words: Vec<str>) -> u8
         .None => "",
     }
     match a.screenshot {
-        .Some(shot) => cr_cfg_run_screenshot(initial, path, shot),
+        .Some(shot) => cr_cfg_run_screenshot(initial, path, shot, a.page),
         .None => 2u8,
     }
 }

@@ -158,15 +158,22 @@ test "mode and scheme names parse case-insensitively with distinct palettes" {
     }
 }
 
-test "config text round-trips mode and scheme and tolerates spacing and comments" {
-    let cfg = CrConfig { mode: .Light, scheme: .Amethyst }
-    assert cr_config_text(cfg) == "mode=light\nscheme=amethyst\n"
-    let back = cr_config_parse("# theme\n  mode = Light \n scheme = Amethyst \nunknown=value\n")
+test "config text round-trips appearance and terminal settings" {
+    let cfg = CrConfig { mode: .Light, scheme: .Amethyst, shell: .Fish, blink: false, scrollback: 5000u64, cols: 120u64, rows: 34u64 }
+    let text: str = cr_config_text(cfg)
+    assert text == "mode=light\nscheme=amethyst\nshell=fish\nblink=off\nscrollback=5000\ncols=120\nrows=34\n"
+    let back = cr_config_parse("# theme\n  mode = Light \n scheme = Amethyst \n shell = Fish \n blink = off \n scrollback = 5000 \n cols = 120 \n rows = 34 \nunknown=value\n")
     assert back.mode == .Light
     assert back.scheme == .Amethyst
-    let def = cr_config_parse("mode=blue\nscheme=nope\n")
+    assert back.shell == .Fish
+    assert !back.blink
+    assert back.scrollback == 5000u64 && back.cols == 120u64 && back.rows == 34u64
+    let def = cr_config_parse("mode=blue\nscheme=nope\nshell=invalid\nblink=maybe\nscrollback=5\ncols=999\nrows=1\n")
     assert def.mode == .Dark
     assert def.scheme == .Crimson
+    assert def.shell == .Auto
+    assert def.blink
+    assert def.scrollback == 2000u64 && def.cols == 100u64 && def.rows == 30u64
 }
 
 test "config directory extraction handles root, nested, bare and Windows paths" {
@@ -227,7 +234,7 @@ test "config session keyboard and mouse save immediately and Enter closes" {
             std.sys.IoError { .. } => .None,
             std.Malformed { .. } => .None,
         }
-        assert saved == .Some("mode=light\nscheme=crimson\n")
+        assert saved == .Some("mode=light\nscheme=crimson\nshell=auto\nblink=on\nscrollback=2000\ncols=100\nrows=30\n")
         let act2: u32 = cr_cfg_session_key(mut sess, 10u32, 0u32, 0u32)
         assert act2 == 0u32
         let act3: u32 = cr_cfg_session_key(mut sess, 8u32, 0u32, 0u32)
@@ -277,4 +284,35 @@ test "url detection trims punctuation and rejects non-links" {
     assert cr_url_at("no link here", 3u64) is .None
     assert cr_search_drop_last("abc") == "ab"
     assert cr_search_drop_last("") == ""
+}
+
+test "terminal config page selects shell, blink, scrollback and window size" {
+    provide { std.sys.MemFs } {
+        let sess = cr_cfg_session_new(CrConfig {}, "/cfg/terminal")
+        assert cr_cfg_session_key(mut sess, 2u32, 0u32, 0u32) == 0u32 // Tab -> Terminal page
+        let a1: u32 = cr_cfg_session_key(mut sess, 8u32, 0u32, 0u32) // Right: Auto -> Bash
+        assert (a1 & CR_CFG_ACT_CHANGED) != 0u32
+        assert cr_cfg_session_config(sess).shell == .Bash
+        assert cr_cfg_session_key(mut sess, 10u32, 0u32, 0u32) == 0u32 // Down -> blink
+        let a2: u32 = cr_cfg_session_key(mut sess, 8u32, 0u32, 0u32)
+        assert (a2 & CR_CFG_ACT_CHANGED) != 0u32 && !cr_cfg_session_config(sess).blink
+        assert cr_cfg_session_key(mut sess, 10u32, 0u32, 0u32) == 0u32 // Down -> scrollback
+        let a3: u32 = cr_cfg_session_key(mut sess, 8u32, 0u32, 0u32) // 2000 -> 5000
+        assert (a3 & CR_CFG_ACT_CHANGED) != 0u32 && cr_cfg_session_config(sess).scrollback == 5000u64
+        assert cr_cfg_session_key(mut sess, 10u32, 0u32, 0u32) == 0u32 // Down -> window size
+        let a4: u32 = cr_cfg_session_key(mut sess, 7u32, 0u32, 0u32) // Standard -> Compact
+        assert (a4 & CR_CFG_ACT_CHANGED) != 0u32
+        let wcfg: CrConfig = cr_cfg_session_config(sess)
+        assert wcfg.cols == 80u64 && wcfg.rows == 24u64
+        assert cr_cfg_session_key(mut sess, 2u32, 0u32, 0u32) == 0u32 // Tab -> Appearance
+        let a5: u32 = cr_cfg_session_key(mut sess, 8u32, 0u32, 0u32)
+        assert (a5 & CR_CFG_ACT_CHANGED) != 0u32 && cr_cfg_session_config(sess).mode == .Light
+        let saved: Option<str> = try {
+            .Some(std.sys.Fs.read_text("/cfg/terminal")?)
+        } catch {
+            std.sys.IoError { .. } => .None,
+            std.Malformed { .. } => .None,
+        }
+        assert saved == .Some("mode=light\nscheme=crimson\nshell=bash\nblink=off\nscrollback=5000\ncols=80\nrows=24\n")
+    }
 }

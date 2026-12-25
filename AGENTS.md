@@ -84,6 +84,9 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   by `argv[0]` (so a shell alias `crimson-config='crimson config'` also works). `build.sh` installs
   `~/.local/bin/crimson` and a `crimson-config -> crimson` symlink there; never put symlinks in
   the project tree because the Blood package loader rejects them.
+- `CrConfig` holds mode/scheme/shell/blink/scrollback/cols/rows; `cr_config_text`/`cr_config_parse`
+  own the file format (unknown/invalid values keep defaults) and `CrShell` + option tables live in
+  `theme.blood`. The shell paths are resolved at spawn in `main.blood`.
 - Theme contrast is a requirement, not decoration: body ink must stay far above WCAG AAA and every
   palette's cursor/link/chromatic ANSI colors >= 4.5:1 against its ground (tested for all 16
   mode×scheme palettes). Running windows poll the config file every 250 ms and hot-reload the
@@ -101,7 +104,12 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
   `CRIMSON_NO_SESSION=1`, `CRIMSON_TEST_FULLSCREEN_MS=...`.
 - `crimson-config` is confined to Crimson: typing it in a Crimson terminal opens the embedded
   selector; `cr_run_config` refuses any interactive invocation outside Crimson (exit 2).
-  `--screenshot` is the sole headless dev/test path.
+  `--screenshot` is the sole headless dev/test path. The embedded selector has two pages
+  (Tab switches): Appearance (mode/schemes/preview) and Terminal (shell Auto/Bash/Zsh/Fish/Sh,
+  cursor blink, scrollback 500/1000/2000/5000, base window 80x24/100x30/120x34). Config must
+  affect only Crimson: `cr_resolve_shell` chooses the shell for Crimson-spawned tabs and sets
+  `SHELL` only in that child's env; never call `chsh` or touch login-shell files. Blink applies
+  live; shell/scrollback apply to new tabs; window size applies on the next launch.
 - Tabs/session/search/hyperlinks: tabs live in `CrTab` inside `CrApp` (`active` index, tab bar row
   0, search per tab). Keep one shared worker and tag chunks with a 4-byte tab id; worker commands
   are 17 bytes (kind, tab, fd, win). Session restore only runs for plain shell sessions (skipped
