@@ -77,8 +77,8 @@ blood build crimson.main --target windows-x64 --emit ir -o /tmp/crimson-win
 - Shortcuts are part of the UI contract: Ctrl+Shift+T new tab, Ctrl+Shift+W close tab,
   Ctrl+Tab / Ctrl+Shift+Tab cycle tabs, Ctrl+Shift+F search, Ctrl+Shift+C/V copy/paste,
   Ctrl+Click hyperlinks, F11 fullscreen, Shift+PageUp/PageDown scroll, `crimson-config` embedded
-  selector, `exit` closes. Keep README's Keyboard shortcuts table, `cr_usage`, and the tab bar
-  hint in sync. The tab bar is hidden with one tab (`CrApp.tab_bar_rows == 0`) and shown with 2+
+  selector, `exit` closes. Keep README's Keyboard shortcuts table and `cr_usage` in sync. The tab
+  bar is hidden with one tab (`CrApp.tab_bar_rows == 0`) and shown with 2+
   tabs via `cr_app_sync_tab_bar`, which resizes every tab PTY.
 - `crimson-config` is an alias for `crimson config`, handled inside the same pure-Blood binary
   by `argv[0]` (so a shell alias `crimson-config='crimson config'` also works). `build.sh` installs

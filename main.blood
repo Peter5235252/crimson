@@ -590,15 +590,6 @@ priv fn cr_draw_tab_bar(app: CrApp, mut cells: [u32]) {
         slot += 1u64
         ti += 1u64
     }
-    let displayed: u64 = if app.tabs.len() > start {
-        let d: u64 = app.tabs.len() - start
-        if d > max_slots { max_slots } else { d }
-    } else { 0u64 }
-    let hint_x: u64 = 1u64 + displayed * slot_w
-    if hint_x + 12u64 < cols {
-        let hint: str = if cols - hint_x >= 39u64 { " Ctrl+Shift+T new  Ctrl+Shift+W close " } else { " Ctrl+Shift+T new " }
-        let _ = cr_cfg_put_text(mut cells, cols, view_rows, hint_x, 0u64, hint, t.fg.mix(t.bg, 0.45f32), bar_bg, 0u32)
-    }
 }
 
 priv fn cr_draw_search_bar(app: CrApp, tab: CrTab, mut cells: [u32]) {
