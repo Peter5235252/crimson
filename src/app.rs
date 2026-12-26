@@ -151,8 +151,6 @@ struct ReaderCtx {
     queue: Arc<Mutex<VecDeque<Chunk>>>,
     stop: Arc<AtomicBool>,
 }
-unsafe impl Send for ReaderCtx {}
-
 fn reader_main(ctx: ReaderCtx) {
     let mut buf = [0u8; 65536];
     while !ctx.stop.load(Ordering::Acquire) {

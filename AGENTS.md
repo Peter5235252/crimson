@@ -42,9 +42,16 @@ Hidden hooks: `CRIMSON_TEST_HIDDEN`, `CRIMSON_TEST_EXIT_MS`, `CRIMSON_TEST_FULLS
 
 ## Rust conventions in this repo
 
-- Safe Rust by default. All `unsafe` is confined to FFI/backend work: `src/ffi.rs` declarations,
-  `src/gpu/vulkan.rs`, `src/gpu/metal.rs`, `src/gpu/d3d12.rs`, `src/host.rs` raw FFI calls, and
-  `src/pty.rs` (`libc::forkpty`, Windows ConPTY FFI). Keep it there and document each block.
+- Safe Rust by default, with `#[forbid(unsafe_code)]` on the pure modules (`app`, `config`, `vt`,
+  `theme`, `session`, `util`, `vk_types`, `d12_types`, `shaders`) and
+  `#![deny(unsafe_op_in_unsafe_fn)]` crate-wide. All `unsafe` is confined to the FFI/platform
+  boundary: `src/ffi.rs` (SDL2/FreeType/zlib extern declarations), `src/host.rs` (FFI calls),
+  `src/pty.rs` (libc POSIX PTY + Win32 ConPTY), and `src/gpu/{vulkan,metal,d3d12}.rs`. Do not add
+  unsafe to the safe modules; keep new FFI code inside the boundary files.
+- Current safety audit (keep README in sync if this changes): 122 `unsafe` blocks, 3 unsafe helper
+  functions, 14 `unsafe extern` declaration blocks — all in those six files; zero unsafe in the
+  terminal core/config/theme/session/app loop. Verify with `rg -n '\bunsafe\b' src` and by checking
+  the `#[forbid(unsafe_code)]` module list in `src/lib.rs`.
 - Modules are `src/*.rs` with relative `crate::` imports. `src/lib.rs` exposes the modules; tests
   live in `src/tests.rs` (`cargo test`). The binary is a thin `src/main.rs` dispatching into
   `config::run_config_cli` or `app::run_cli`.

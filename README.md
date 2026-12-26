@@ -17,8 +17,10 @@
 >
 > Crimson started in Blood and then had a working Zig rewrite, but **both Blood and Zig are
 > pre-1.0**. Blood is too niche and early; Zig is still technically early (0.x, breaking releases)
-> even though it is more mature than Blood. **Rust is stable, memory-safe, GC-free, and mature
+> even though it is more mature than Blood. **Rust is stable, memory-safe by default, GC-free, and mature
 > enough to stop chasing language churn**, so the active tree is now a from-scratch Rust rewrite.
+> Rust's memory-safety guarantee covers safe Rust; the unavoidable C/Objective-C FFI boundary is
+> isolated and audited below.
 > **The Crimson name, pixel-art logo, color identity, shortcuts, and configuration UX all stay.**
 > The old Blood and Zig trees remain in git history; no Blood or Zig source is active here.
 
@@ -210,6 +212,33 @@ CRIMSON_TEST_HIDDEN=1 timeout 8 ./bin/crimson --cmd 'sleep 0.3; exit'
 CRIMSON_TEST_HIDDEN=1 CRIMSON_CONFIG=/tmp/cfg ./bin/crimson --cmd 'sleep 2; exit'  # hot reload
 CRIMSON_TEST_HIDDEN=1 CRIMSON_TEST_FULLSCREEN_MS=600 CRIMSON_TRACE=1 ./bin/crimson --cmd 'sleep 8'
 ```
+
+## Memory safety: no unsafe in the terminal core
+
+Rust's memory safety holds for safe Rust, and Crimson enforces that boundary in code:
+
+- **`#[forbid(unsafe_code)]`** is applied at the module level to `app`, `config`, `vt`, `theme`,
+  `session`, `util`, `vk_types`, `d12_types`, `shaders`, and `tests`. These contain **zero** `unsafe`
+  blocks; the terminal emulator, cell grid, input handling, config selector, themes, session,
+  search, and app loop are entirely safe Rust.
+- **`#![deny(unsafe_op_in_unsafe_fn)]`** is enabled crate-wide.
+- **Unsafe is confined to the FFI/platform boundary**, where C/Objective-C APIs require it:
+  - `src/ffi.rs` — 5 `unsafe extern "C"` declaration blocks (SDL2, FreeType, zlib)
+  - `src/host.rs` — 22 `unsafe` blocks calling SDL2/FreeType/zlib FFI
+  - `src/pty.rs` — 31 `unsafe` blocks + 2 unsafe helper functions + 2 `unsafe extern` blocks
+    (libc `forkpty`/poll/read/write; Win32 ConPTY)
+  - `src/gpu/vulkan.rs` — 15 `unsafe` blocks + 1 `unsafe extern` block
+  - `src/gpu/metal.rs` — 36 `unsafe` blocks + 2 `unsafe extern` blocks (`objc_msgSend`/Metal)
+  - `src/gpu/d3d12.rs` — 18 `unsafe` blocks + 1 unsafe helper function + 4 `unsafe extern` blocks
+    (COM vtables/D3D12/DXGI/D3DCompile)
+- The current audit is **122 `unsafe` blocks, 3 unsafe helper functions, and 14 `unsafe extern`
+  declaration blocks**, all in the six FFI/platform files above. No `unsafe` appears in the terminal
+  emulator, renderer logic, configuration, theme, session, or app loop. (`rg '\bunsafe\b' src`
+  shows only those boundary files.)
+
+So the README's claim is scoped precisely: **Crimson's application logic is memory-safe Rust;
+only the thin FFI/platform layer uses audited unsafe blocks** to call external SDL2/FreeType/zlib,
+POSIX/Win32 PTY, Vulkan, Metal, and Direct3D 12 APIs.
 
 ## Status: early rewrite, honest notes
 

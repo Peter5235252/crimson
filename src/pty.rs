@@ -17,7 +17,7 @@ pub enum ReadStatus {
 #[cfg(not(target_os = "windows"))]
 pub type PtyHandle = c_int;
 #[cfg(target_os = "windows")]
-pub type PtyHandle = *mut c_void;
+pub type PtyHandle = usize;
 
 #[cfg(not(target_os = "windows"))]
 #[link(name = "util")]
@@ -311,7 +311,7 @@ impl Pty {
         }
         #[cfg(target_os = "windows")]
         {
-            self.out_read
+            self.out_read as usize
         }
     }
 
@@ -804,7 +804,7 @@ pub fn wait_readable(handle: PtyHandle, timeout_ms: i32) -> bool {
         std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.max(0) as u64);
     loop {
         let mut avail = 0u32;
-        let ok = unsafe { win_conpty::PeekAvailable(handle, &mut avail) };
+        let ok = unsafe { win_conpty::PeekAvailable(handle as *mut c_void, &mut avail) };
         if ok && avail > 0 {
             return true;
         }
@@ -821,7 +821,7 @@ pub fn wait_readable(handle: PtyHandle, timeout_ms: i32) -> bool {
 #[cfg(target_os = "windows")]
 pub fn read_nonblock(handle: PtyHandle, buf: &mut [u8]) -> ReadStatus {
     let mut avail = 0u32;
-    if !unsafe { win_conpty::PeekAvailable(handle, &mut avail) } {
+    if !unsafe { win_conpty::PeekAvailable(handle as *mut c_void, &mut avail) } {
         return ReadStatus::Eof;
     }
     if avail == 0 {
@@ -829,7 +829,7 @@ pub fn read_nonblock(handle: PtyHandle, buf: &mut [u8]) -> ReadStatus {
     }
     let n = avail.min(buf.len() as u32);
     let mut got = 0u32;
-    if !unsafe { win_conpty::ReadNow(handle, buf.as_mut_ptr(), n, &mut got) } {
+    if !unsafe { win_conpty::ReadNow(handle as *mut c_void, buf.as_mut_ptr(), n, &mut got) } {
         return ReadStatus::Eof;
     }
     if got == 0 {
