@@ -1,0 +1,7 @@
+.{
+    .name = .crimson,
+    .version = "0.3.0",
+    .minimum_zig_version = "0.17.1",
+    .fingerprint = 0x226ef2106544045c,
+    .paths = .{ "build.zig", "build.zig.zon", "src", "shaders", "assets", "packaging", "docs" },
+}

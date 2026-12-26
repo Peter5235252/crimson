@@ -1,14 +1,15 @@
 #!/bin/sh
-# Build Crimson (pure-Blood app + host over SDL2/FreeType/Vulkan/Metal/D3D12).
+# Build Crimson (Zig app + native host over SDL2/FreeType/Vulkan).
 set -eu
 cd "$(dirname "$0")"
-: "${BLOOD_HOME:=$HOME/.blood}"
-export PATH="$BLOOD_HOME/bin:$PATH"
+if ! command -v zig >/dev/null 2>&1 && [ -x "$HOME/.local/bin/zig" ]; then
+  PATH="$HOME/.local/bin:$PATH"
+  export PATH
+fi
+zig build -Doptimize=ReleaseSafe
 mkdir -p bin
-blood build "${1:-crimson.main}" -o bin/crimson
+cp -f zig-out/bin/crimson bin/crimson
 # Install the freshly built binary on PATH and expose `crimson-config` as an alias symlink.
-# The argv[0] dispatch lives inside Crimson itself; keep the project tree free of symlinks
-# because the Blood package loader rejects them.
 install_dir="${CRIMSON_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$install_dir"
 cp -f bin/crimson "$install_dir/crimson"
