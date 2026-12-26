@@ -2,7 +2,7 @@
 Type=Application
 Name=Crimson
 GenericName=Terminal
-Comment=The terminal rewritten in Zig — GPU-accelerated, zero-GC, native Vulkan
+Comment=The terminal rewritten in Rust — GPU-accelerated, zero-GC, native Vulkan/Metal/D3D12
 Exec=/home/csemanpeter/Projektek/crimson/bin/crimson
 Icon=crimson-logo
 Terminal=false

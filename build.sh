@@ -1,14 +1,14 @@
 #!/bin/sh
-# Build Crimson (Zig app + native host over SDL2/FreeType/Vulkan).
+# Build Crimson (Rust app + native host over SDL2/FreeType/Vulkan).
 set -eu
 cd "$(dirname "$0")"
-if ! command -v zig >/dev/null 2>&1 && [ -x "$HOME/.local/bin/zig" ]; then
-  PATH="$HOME/.local/bin:$PATH"
+if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
+  PATH="$HOME/.cargo/bin:$PATH"
   export PATH
 fi
-zig build -Doptimize=ReleaseSafe
+cargo build --release --locked
 mkdir -p bin
-cp -f zig-out/bin/crimson bin/crimson
+cp -f target/release/crimson bin/crimson
 # Install the freshly built binary on PATH and expose `crimson-config` as an alias symlink.
 install_dir="${CRIMSON_INSTALL_DIR:-$HOME/.local/bin}"
 mkdir -p "$install_dir"
