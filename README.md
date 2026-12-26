@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/crimson-logo.png" width="180" alt="Crimson logo: a pixelated, straight-line blood-red C on a dark pixel grid">
+  <img src="assets/crimson-logo.png" width="180" alt="Crimson logo: a pixelated, straight-line crimson-red C on a dark pixel grid">
 </p>
 
 <h1 align="center">Crimson</h1>
@@ -15,14 +15,15 @@
 
 > **Rewrite notice — Crimson is being rewritten from the ground up in Rust.**
 >
-> Crimson started in Blood and then had a working Zig rewrite, but **both Blood and Zig are
-> pre-1.0**. Blood is too niche and early; Zig is still technically early (0.x, breaking releases)
-> even though it is more mature than Blood. **Rust is stable, memory-safe by default, GC-free, and mature
-> enough to stop chasing language churn**, so the active tree is now a from-scratch Rust rewrite.
-> Rust's memory-safety guarantee covers safe Rust; the unavoidable C/Objective-C FFI boundary is
-> isolated and audited below.
+> Crimson has been through a **three-stage rewrite: Anomaly's Blood → Zig → Rust**. **Both Blood
+> and Zig are pre-1.0**: Blood is too niche and early, and Zig is still technically early (0.x with
+> breaking releases) even though it is more mature than Blood. **Rust is stable, memory-safe by
+> default, GC-free, and mature enough to stop chasing language churn**, so the active tree is now a
+> from-scratch Rust rewrite (stage three). Rust's memory-safety guarantee covers safe Rust; the
+> unavoidable C/Objective-C FFI boundary is isolated and audited below.
 > **The Crimson name, pixel-art logo, color identity, shortcuts, and configuration UX all stay.**
-> The old Blood and Zig trees remain in git history; no Blood or Zig source is active here.
+> The old Anomaly's Blood and Zig trees remain in git history; no Blood or Zig source is active
+> here.
 
 Crimson's current Rust tree implements the CLI, PTY session, terminal emulator, input encoding,
 cell-grid renderer, selection, search, hyperlinks, tabs, session restore, theme/config system,
@@ -242,9 +243,11 @@ POSIX/Win32 PTY, Vulkan, Metal, and Direct3D 12 APIs.
 
 ## Status: early rewrite, honest notes
 
-- **Both Blood and Zig were pre-1.0, which is why Crimson moved to Rust.** The original Blood
-  implementation and the subsequent Zig rewrite are preserved in git history; neither is active in
-  this tree. Rust is stable, memory-safe by default, and has no tracing GC.
+- **Three-stage rewrite: Anomaly's Blood → Zig → Rust. Both Blood and Zig are pre-1.0, which is
+  why Crimson moved to Rust.** The original Anomaly's Blood implementation (stage one) and the
+  subsequent Zig rewrite (stage two) are preserved in git history; neither is active in this tree.
+  The current Rust implementation is stage three. Rust is stable, memory-safe by default, and has
+  no tracing GC.
 - **Crimson is a rewrite in progress.** The Linux Vulkan host, POSIX PTY, terminal emulation, tabs,
   search, hyperlinks, session restore, config selector, live config reload and tests are run and
   verified here. Expect rough edges and report bugs.

@@ -1,8 +1,9 @@
 # Crimson — working notes
 
-A GPU terminal rewritten from the ground up in **Rust**. Crimson previously lived in Blood and then
-in Zig, but both Blood and Zig are pre-1.0 (Blood is too niche/early; Zig is more mature but still
-0.x). The active tree is now the Rust rewrite; old Blood/Zig code is only in git history.
+A GPU terminal rewritten from the ground up in **Rust**. Crimson went through a **three-stage
+rewrite: Anomaly's Blood → Zig → Rust**. Both Blood and Zig are pre-1.0 (Blood is too niche/early;
+Zig is more mature but still 0.x with breaking releases), which is why the active tree is now the
+stage-three Rust rewrite. Old Anomaly's Blood and Zig code exists only in git history.
 **Crimson branding — name, logo, theme, shortcuts, config UX — stays.** No `.blood` or `.zig`
 source remains.
 
@@ -116,8 +117,9 @@ Hidden hooks: `CRIMSON_TEST_HIDDEN`, `CRIMSON_TEST_EXIT_MS`, `CRIMSON_TEST_FULLS
   `pty::win_conpty` (pipes, `CreatePseudoConsole`, `InitializeProcThreadAttributeList`/
   `UpdateProcThreadAttribute`, suspended `CreateProcessW` + job object, `ResizePseudoConsole`,
   `ClosePseudoConsole`). macOS forkpty has a `*mut winsize` signature; keep the cfg-specific call.
-- Honesty: README must state Crimson is rewritten from the ground up in Rust because Blood and Zig
-  are pre-1.0 (Blood niche/early; Zig still early), that Crimson branding stays, that Linux Vulkan
+- Honesty: README must state Crimson went through a three-stage rewrite — Anomaly's Blood → Zig →
+  Rust — and that it is now rewritten in Rust because both Blood and Zig are pre-1.0 (Blood
+  niche/early; Zig still early). It must also state that Crimson branding stays, that Linux Vulkan
   and POSIX PTY are run-verified, and that macOS Metal / Windows D3D12 + ConPTY are compile-checked
   with `cargo check --target` but not run-verified here.
 
